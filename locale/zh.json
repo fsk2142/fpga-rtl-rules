@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "fsk fpga workbench",
+    "description": "面向 FSK FPGA 子系统的 RTL 规则、模块骨架、QuestaSim 验证、Vivado 综合和交接工具。"
+  }
+}

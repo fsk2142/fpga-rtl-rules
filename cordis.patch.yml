@@ -1,0 +1,12 @@
+- insert:
+    - id: fsk-fpga-workbench-skills
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: fsk-fpga-workbench
+        includeDefaultRoots: false
+        watch: false
+        customSkillDirs:
+          - !!js >-
+              ctx.get('profileContext')
+                ? process.getBuiltinModule('node:path').join(ctx.get('profileContext').dir, 'node_modules', 'fsk-fpga-workbench', 'skills')
+                : process.getBuiltinModule('node:url').fileURLToPath(new URL('skills/', baseUrl))

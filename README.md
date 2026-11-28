@@ -1,4 +1,4 @@
-# FSK FPGA Workbench
+# fsk fpga workbench
 
 面向 FSK FPGA 子系统的 Antigravity 插件。核心 RTL Skill 可独立用在支持 Agent Skills 的宿主。
 
@@ -27,7 +27,11 @@ agy plugin install ./fsk-fpga-workbench
 
 Antigravity 在 `write_to_file`、`replace_file_content` 或 `multi_replace_file_content` 成功编辑自有 RTL 后运行只读 `core` 检查。启动脚本静默查找合适的 Python，选中后才把事件 JSON 交给处理器。没有可用解释器时自动检查跳过。有严重发现时，下一次模型调用通过 `PreInvocation` 接收文件、规则、行号和原因。记录在会话专属产物目录中一次性传递。缺少可用的会话目录时诊断写到标准错误。用终端或其它编辑方式修改文件后，按[核心 Skill 的工具说明](skills/fpga-rtl-rules/references/format-tidy.md)运行检查。
 
-### Codex 与 DeepSeek Harness
+### DeepSeek Harness 原生插件
+
+在桌面端打开「插件」→「添加插件」，输入 `https://github.com/fsk2142/fsk-fpga-workbench.git`，或选择通过 `npm pack` 生成的本地 `.tgz`。安装后在「已安装」中确认 `fsk fpga workbench` 已启用。组合包注册五个 Workbench Skill。
+
+### Codex 与 DeepSeek Harness 的工程 Skill
 
 从插件根目录执行。升级到新版后，在同一目标重跑命令。
 
@@ -35,7 +39,7 @@ Antigravity 在 `write_to_file`、`replace_file_content` 或 `multi_replace_file
 python -B scripts/install_to_project.py --target "C:\Work\demo" --host all
 ```
 
-`--host codex` 和 `--host all` 安装到工程的 `.agents/skills/`，`--host deepseek` 使用 `.dsh/skills/`。安装器同步五个技能和工程根 `AGENTS.md` 的 Workbench 标记区。默认复制文件，开发时可用 `--mode symlink`。如有同名旧版或自定义修改，安装器会显示冲突路径。仅需 RTL 指导时也可单独复制 `fpga-rtl-rules/`。自定义宿主配置需启用文件系统技能发现和工程说明加载。[Codex 技能装载](https://learn.chatgpt.com/docs/build-skills) · [DeepSeek 技能发现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md)
+`--host codex` 和 `--host all` 安装到工程的 `.agents/skills/`，`--host deepseek` 使用 `.dsh/skills/`。安装器同步五个技能和工程根 `AGENTS.md` 的 Workbench 标记区。默认复制文件，开发时可用 `--mode symlink`。如有同名旧版或自定义修改，安装器会显示冲突路径。仅需 RTL 指导时也可单独复制 `fpga-rtl-rules/`。自定义宿主配置需启用文件系统技能发现和工程说明加载。DeepSeek 已启用原生插件的工程可以跳过重复复制技能。[Codex 技能装载](https://learn.chatgpt.com/docs/build-skills) · [DeepSeek 技能发现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md)
 
 在这些宿主中，交付时按 [RTL Skill](skills/fpga-rtl-rules/SKILL.md) 的命令行步骤运行同一 `core` 检查。Antigravity 自动钩子属于该宿主的生命周期集成。
 

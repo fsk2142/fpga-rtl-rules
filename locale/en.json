@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "fsk fpga workbench",
+    "description": "RTL rules, module scaffolding, QuestaSim verification, Vivado synthesis, and handoff workflows for FSK FPGA subsystems."
+  }
+}
