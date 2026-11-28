@@ -3,7 +3,7 @@
 
 import re
 from fpga_rtl_format_common import Finding, run
-from fpga_rtl_format_common.layout import is_module_header, read_list, section_groups
+from fpga_rtl_format_common.layout import ATTRIBUTE_INSTANCE, indentation, is_module_header, read_list, section_groups
 
 
 RULE_ID = "R06"
@@ -23,8 +23,8 @@ PARAMETER = re.compile(r"^[ \t]*(?:parameter|localparam)\b")
 TYPE_PARAMETER = re.compile(r"[ \t]+(type)\b")
 USER_NET_TYPE = re.compile(r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)[ \t]+(?=[A-Za-z_])")
 PARAMETER_NAME = re.compile(r"\b([A-Za-z_]\w*)(?:[ \t]*\[[^\]\r\n]*\])*[ \t]*$")
-ATTRIBUTE = re.compile(r"\(\*.*?\*\)[ \t]*")
-INTERNAL_NAME = re.compile(r"[A-Za-z_]\w*(?=[ \t]*(?:;|=|\[))")
+DECLARATION_TYPE = re.compile(r"[A-Za-z_][\w$]*")
+INTERNAL_NAME = re.compile(r"[A-Za-z_][\w$]*(?=[ \t]*(?:[,;=\[]|$))")
 
 
 def skip_space(line, offset):
@@ -67,30 +67,32 @@ def check_fields(line, base, fields):
 
 
 def attributed_fields(line):
-    """定位同一行的属性、显式类型、位宽和信号名之间的分隔。"""
+    """保留非模块直属同一行属性声明的字段网格。"""
     offset = skip_space(line, 0)
     attribute_end = None
-    while match := ATTRIBUTE.match(line, offset):
-        attribute_end = match.start() + len(match[0].rstrip(" \t"))
-        offset = match.end()
+    while match := ATTRIBUTE_INSTANCE.match(line, offset):
+        attribute_end = match.end()
+        offset = skip_space(line, attribute_end)
     kind = EXPLICIT_TYPE.match(line, offset)
-    if attribute_end is None or not kind:
-        return []
+    return on_grid(declaration_fields(line, kind, attribute_end), line) if attribute_end is not None and kind else []
+
+
+def declaration_fields(line, kind, attribute_end=None):
+    """定位信号的类型、前置位宽与名称，并按实际字段宽度顺延。"""
     end = kind.end()
     offset = skip_space(line, end)
     while qualifier := QUALIFIER.match(line, offset):
         end = qualifier.end()
         offset = skip_space(line, end)
-    # 属性之后的第一个关键字：规范列取「下一个四空格列位」。
-    expected = (len(line[:attribute_end].expandtabs(4)) + 3) // 4 * 4
-    fields = [("属性声明的信号类型", attribute_end, kind.start(), kind.end(), expected)]
+    expected = 16 if attribute_end is None else aligned_column(0, len(line[:attribute_end].expandtabs(4)))
+    fields = [("信号类型", attribute_end, kind.start(), kind.end(), expected)]
     previous_end = expected + len(line[kind.start():end].expandtabs(4))
     width_start = offset
     width_end = end
     while offset < len(line) and line[offset] == "[":
         closing, _ = read_list(line, offset)
         if closing is None:
-            return []
+            return fields if attribute_end is None else []
         width_end = closing + 1
         offset = skip_space(line, width_end)
     if width_end > end:
@@ -99,9 +101,9 @@ def attributed_fields(line):
         previous_end = expected + len(line[width_start:width_end].expandtabs(4))
     if name := INTERNAL_NAME.match(line, offset):
         fields.append(("内部信号名称", width_end, name.start(), name.end(), aligned_column(68, previous_end)))
-    else:
+    elif attribute_end is not None:
         return []
-    return on_grid(fields, line)
+    return fields
 
 
 def on_grid(fields, line):
@@ -128,6 +130,10 @@ def on_grid(fields, line):
 def check(source):
     """按项目专有列检查参数名、端口方向、类型、位宽和名称。"""
     register_rows = set()
+    attributed_declarations = {}
+    if ATTRIBUTE_INSTANCE.search(source.code):
+        for _ in indentation(source, attributed_declarations=attributed_declarations):
+            pass
     for _, stop, boxes in section_groups(source):
         for (start, name), (end, _) in zip(boxes, [*boxes[1:], (stop, "")]):
             if name in {"Registers", "Signals"}:
@@ -135,6 +141,11 @@ def check(source):
     for row, raw in enumerate(source.code_lines):
         line = raw.rstrip("\r\n")
         base = source.starts[row]
+        if row in attributed_declarations:
+            kind = DECLARATION_TYPE.match(line, attributed_declarations[row])
+            fields = declaration_fields(line, kind)
+            yield from check_fields(line, base, [(label, start, end, want) for label, _, start, end, want in fields])
+            continue
         if prefix := PARAMETER.match(line):
             if field := parameter_field(line, prefix):
                 fields = [field]
@@ -155,15 +166,12 @@ def check(source):
                     ("接口端口名称", name.start(), name.end(), aligned_column(68, 4 + width)),
                 ])
                 continue
-            if fields := attributed_fields(line):
+            if (fields := attributed_fields(line)) and not is_module_header(source, base + skip_space(line, 0)):
                 if all(not source.lines[row][left:start].strip(" \t") for _,left,start,_,_ in fields):
                     yield from check_fields(line, base, [(label, start, end, want) for label, _, start, end, want in fields])
                 continue
             leading = skip_space(line, 0)
-            offset = leading
-            while attribute := ATTRIBUTE.match(line, offset):
-                offset = attribute.end()
-            if (offset > leading or (row in register_rows and leading == 16)) and (kind := EXPLICIT_TYPE.match(line, offset)):
+            if row in register_rows and leading == 16 and (kind := EXPLICIT_TYPE.match(line, leading)):
                 end = kind.end()
                 offset = skip_space(line, end)
                 while qualifier := QUALIFIER.match(line, offset):

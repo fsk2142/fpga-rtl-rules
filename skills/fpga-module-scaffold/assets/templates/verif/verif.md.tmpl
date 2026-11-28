@@ -13,8 +13,8 @@ pwsh -NoProfile -File verif/run_all.ps1 -Only tb_@@MODULE@@_cov
 
 ## 2. 功能检查
 
-未运行。`tb_@@MODULE@@` 按各域检查复位优先、使能采样、未使能保持和超时。验证日志写入 `verif/tb_@@MODULE@@.log`。
+未运行。`tb_@@MODULE@@` @@VERIF_CHECKS@@。验证日志写入 `verif/tb_@@MODULE@@.log`。
 
 ## 3. 功能覆盖
 
-未运行。`tb_@@MODULE@@_cov` 与功能 TB 共享激励和判定，并为各时钟域采样复位、采样和保持的功能覆盖 bin。日志和覆盖证据为 `verif/tb_@@MODULE@@_cov.log`、`verif/coverage.ucdb` 和 `verif/coverage.rpt`。
+未运行。`tb_@@MODULE@@_cov` 与功能 TB 共享激励和判定，并@@VERIF_COVERAGE@@。日志和覆盖证据为 `verif/tb_@@MODULE@@_cov.log`、`verif/coverage.ucdb` 和 `verif/coverage.rpt`。

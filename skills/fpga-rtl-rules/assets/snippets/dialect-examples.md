@@ -240,7 +240,7 @@ endgenerate
 
 ## Verilog-2001 声明与带属性存储阵列
 
-`wire`/`reg` 的类型列优先保留，`localparam` 的位宽根据关键字长度顺延到第 29 列。以下分别展示 ANSI 端口表、Local Parameters 和 Registers 的片段。存储数组需要匹配目标器件的推断模板；属性另起一行。
+`wire`/`reg` 的类型列优先保留，`localparam` 的位宽根据关键字长度顺延到第 29 列。以下分别展示 ANSI 端口表、Local Parameters 和 Registers 的片段。存储数组需要匹配目标器件的推断模板；`ram_style` 从第 17 列独立成行并紧邻存储声明。
 
 ```verilog
 //---- 数据端口 ----

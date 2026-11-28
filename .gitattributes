@@ -1,1 +1,2 @@
 scripts/run_rtl_hook.cmd text eol=lf
+*.sv text eol=lf

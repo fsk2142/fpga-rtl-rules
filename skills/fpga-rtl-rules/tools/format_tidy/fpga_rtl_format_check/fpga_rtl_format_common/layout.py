@@ -2,6 +2,7 @@
 """用途：提供行、段框、括号与块布局的共用判定。"""
 
 import re
+from bisect import bisect_left
 
 from . import DIRECTIVE, Finding
 
@@ -22,6 +23,46 @@ CONCURRENT_ASSERTION = re.compile(
     r"^[ \t]*(?:\w+[ \t]*:[ \t]*)?(assert|assume|cover)\s+property\s*\(", re.M
 )
 BLOCK = re.compile(r"^[ \t]*(?:always(?:_ff|_comb|_latch)?|function|task)\b")
+# Match in the lexical view, where quoted delimiters, comments and escaped names are masked.
+# The opening in an always @(*) event control is not an attribute.
+ATTRIBUTE_INSTANCE = re.compile(r"\(\*(?!\s*\))(?:(?!\(\*|\*\)).)*\*\)", re.S)
+NONSPACE = re.compile(r"\S")
+SIGNAL_TYPES = frozenset("logic wire reg bit tri tri0 tri1 uwire wand wor".split())
+ATTRIBUTE_SIGNAL_TYPES = SIGNAL_TYPES | frozenset("triand trior trireg integer int byte shortint longint time".split())
+
+
+def attribute_spans(source):
+    """定位实际属性的分隔符；引号、注释和指令中的同形文本不参与。"""
+    return ATTRIBUTE_INSTANCE.finditer(source.code)
+
+
+def attribute_layout(source):
+    """屏蔽属性内容，并将行首属性与同一预处理区的下一语法项绑定。"""
+    attributes = list(attribute_spans(source))
+    if not attributes:
+        return source.code, source.code_lines, {}
+    chunks = []
+    offset = 0
+    for attribute in attributes:
+        chunks.extend((source.code[offset:attribute.start()], re.sub(r"[^\r\n]", " ", attribute[0])))
+        offset = attribute.end()
+    code = "".join([*chunks, source.code[offset:]])
+    lines = [code[base:base + len(line)] for base, line in zip(source.starts, source.code_lines)]
+    directive_starts = [region.start() for region in source.regions if region.lastgroup == "directive"]
+    attached = {}
+    for attribute in attributes:
+        row = source.point(attribute.start())["line"] - 1
+        if code[source.starts[row]:attribute.start()].strip():
+            continue
+        target = NONSPACE.search(code, attribute.end())
+        if target is None:
+            continue
+        barrier = bisect_left(directive_starts, attribute.end())
+        if barrier < len(directive_starts) and directive_starts[barrier] < target.start():
+            continue
+        target_row = source.point(target.start())["line"] - 1
+        attached.setdefault(target_row, []).append(attribute)
+    return code, lines, attached
 
 
 def directives(source):
@@ -167,7 +208,7 @@ def file_header_frame(source, fields):
             min((row for row in lines if row > last), default=None))
 
 
-def indentation(source, module_rows=None):
+def indentation(source, module_rows=None, *, attributed_declarations=None):
     """用平衡的显式语法块确定列位，无法建模的控制区标待确认。"""
     stack = []
     branches = []
@@ -178,7 +219,7 @@ def indentation(source, module_rows=None):
     closes = {"endmodule": "module", "endpackage": "package", "endinterface": "interface",
               "endgenerate": "generate", "endfunction": "function", "endtask": "task",
               "endcase": "case", "endproperty": "property", "end": "begin"}
-    signals = {"logic", "wire", "reg", "bit", "tri", "tri0", "tri1", "uwire", "wand", "wor"}
+    code, code_lines, attached_attributes = attribute_layout(source)
     processes_at_module = {"always", "always_ff", "always_comb", "always_latch"}
     flat_blocks = {"function": "flat_function", "generate": "flat_generate"}
     # `package` 不计入缩进层级：包内直属项写顶格（eth_axis_pkg）或缩进一级（c2d_pkg）
@@ -187,12 +228,12 @@ def indentation(source, module_rows=None):
     uncounted = {"head)", "flat_begin", "flat_panel)", "item", "package", *flat_blocks.values()}
     instance_starts = set()
     instance_closers = set()
-    for start, panels in instances(source):
+    for start, panels in instances(source, code=code):
         instance_starts.add(source.point(start)["line"] - 1)
         for opening, closing, _, _ in panels:
             opening_row = source.point(opening)["line"] - 1
             closing_row = source.point(closing)["line"] - 1
-            if closing_row > opening_row and not source.code[source.starts[closing_row]:closing].strip():
+            if closing_row > opening_row and not code[source.starts[closing_row]:closing].strip():
                 instance_closers.add(closing_row)
     continuation_end = -1
     case_value_indent = None
@@ -206,7 +247,7 @@ def indentation(source, module_rows=None):
     sub_program_head = {}
     # 每个 package 的基准缩进：取它第一个直属项的实际列位，之后全包按它对齐。
     package_shift = {}
-    for i, line in enumerate(source.code_lines):
+    for i, line in enumerate(code_lines):
         s = line.strip()
         if keyword := conditional.get(i):
             case_value_indent = None
@@ -233,7 +274,7 @@ def indentation(source, module_rows=None):
             continue
         # 属性续行由 R32 管理。失败动作的 begin/end 和内部语句仍按实际块层级检查。
         if (closing := assertions.get(i)) is not None:
-            tail = source.code[closing + 1:]
+            tail = code[closing + 1:]
             block = re.match(r"\s*else[ \t]+(begin)(?:[ \t]*:[ \t]*\w+)?[ \t]*(?=\r|\n|$)", tail)
             if block:
                 closing_row = source.point(closing)["line"] - 1
@@ -250,7 +291,7 @@ def indentation(source, module_rows=None):
                 if not any(row in conditional for row in range(i + 1, end_row + 1)):
                     continuation_end = end_row
                     continue
-        statement = re.sub(r"^(?:\(\*[^\r\n]*?\*\)[ \t]*)+", "", s)
+        statement = s
         first = re.match(r"\w+|[)}]", statement)
         key = first[0] if first else ""
         if key == "module":
@@ -285,18 +326,18 @@ def indentation(source, module_rows=None):
         interface_direct = stack == ["interface"]
         if interface_direct and key == "modport":
             match = re.match(r"modport[ \t]+[A-Za-z_][\w$]*[ \t]*\(", statement)
-            closing, _ = read_list(source.code, source.starts[i] + line.index(statement) + match.end() - 1) if match else (None, ())
+            closing, _ = read_list(code, source.starts[i] + line.index(statement) + match.end() - 1) if match else (None, ())
             if closing is None:
                 yield source.uncertain("modport 的端口表边界需确认。", source.starts[i])
                 return
             end_row = source.point(closing)["line"] - 1
-            end_prefix = source.code[source.starts[end_row]:closing]
-            after = source.code[closing + 1:source.starts[end_row] + len(source.code_lines[end_row])]
+            end_prefix = code[source.starts[end_row]:closing]
+            after = code[closing + 1:source.starts[end_row] + len(code_lines[end_row])]
             if not re.fullmatch(r"\s*;\s*", after) or any(row in directive_names for row in range(i + 1, end_row + 1)):
                 yield source.uncertain("多个 modport 或条件表的排版需确认。", source.starts[i])
                 return
             for row in range(i, end_row + 1):
-                text = source.code_lines[row]
+                text = code_lines[row]
                 if not text.strip():
                     continue
                 expected = 16 if row in {i, end_row} else 20
@@ -321,9 +362,14 @@ def indentation(source, module_rows=None):
         if "module_type}" in stack:
             expected += 12
         custom_signal = key in local_types and bool(re.match(r"\w+\s+(?:\[[^\]]+\]\s*)*\w+\s*(?:\[|=|;|,)", statement))
+        attributes = attached_attributes.get(i, ())
+        signal = key in SIGNAL_TYPES or custom_signal or (attributes and key in ATTRIBUTE_SIGNAL_TYPES)
+        module_signal_attribute = attributes and (module_direct or interface_direct) and signal
+        if module_signal_attribute and attributed_declarations is not None:
+            attributed_declarations[i] = len(line) - len(line.lstrip(" \t"))
         fixed_column = False
         sub_body_column = False
-        if key in {"parameter", "localparam"} or ((module_direct or interface_direct) and (key in signals or custom_signal)) or module_type or type_close:
+        if key in {"parameter", "localparam"} or ((module_direct or interface_direct) and signal) or module_type or type_close:
             # 参数和模块直属信号声明使用工程固定列。
             expected = 16
             fixed_column = True
@@ -333,7 +379,7 @@ def indentation(source, module_rows=None):
             expected = 4
         elif function_header:
             expected += 4
-        elif stack[-1:] in (["flat_function"], ["function"], ["task"]) and key in signals:
+        elif stack[-1:] in (["flat_function"], ["function"], ["task"]) and key in SIGNAL_TYPES:
             # 用户口径：子程序体内的信号声明从四个缩进之后开始 —— 即「声明头缩进 + 16」。
             # 声明头在 0 列时就是 16 列；包里缩进 4 列的函数就是 8 列，不会越过声明头。
             # 若此前已有可综合语句，则落在语句的缩进（声明头 + 4）上。
@@ -385,14 +431,27 @@ def indentation(source, module_rows=None):
             case_value_indent = None
             continue
         case_value_indent = None
-        if not re.match(r"(?:&&|\|\||[?:+*/]|- )", s):
+        inline_attribute = False
+        for index, attribute in enumerate(attributes):
+            row = source.point(attribute.start())["line"] - 1
+            end_row = source.point(attribute.end())["line"] - 1
+            actual = len(source.text[source.starts[row]:attribute.start()].expandtabs(4))
+            if actual != expected:
+                yield Finding(attribute.start(), attribute.end(),
+                              f"属性应从第 {expected + 1} 列开始，实际为第 {actual + 1} 列。")
+            if module_signal_attribute:
+                next_row = source.point(attributes[index + 1].start())["line"] - 1 if index + 1 < len(attributes) else i
+                if next_row != end_row + 1:
+                    yield Finding(attribute.start(), attribute.end(), "模块级信号属性须独立成行并紧邻下方声明。")
+            inline_attribute |= end_row == i
+        if not inline_attribute and not re.match(r"(?:&&|\|\||[?:+*/]|- )", s):
             if len(prefix.expandtabs(4)) != expected:
                 yield Finding(source.starts[i], source.starts[i] + len(prefix),
                               f"行首缩进应为 {expected} 空格，实际 {len(prefix.expandtabs(4))} 列。")
         # 记住：这个子程序体里已经有可综合语句了。局部声明据此决定 16 还是 4。
         # 只在真正的语句处置位：声明本身、闭合记号、子程序头闭表行都不算。
         if (stack[-1:] in (["flat_function"], ["function"], ["task"])
-                and not close and key not in signals):
+                and not close and key not in SIGNAL_TYPES):
             scope = tuple(stack)
             body_statements[scope] = True
             body_statement_indent.setdefault(
@@ -403,10 +462,10 @@ def indentation(source, module_rows=None):
         guard = re.match(r"(?:(?:end\s+)?else\s+)?if\s*\(", statement)
         if guard and statement.count("(") > statement.count(")"):
             opening = source.starts[i] + line.index(statement) + guard.end() - 1
-            closing, _ = read_list(source.code, opening)
+            closing, _ = read_list(code, opening)
             if closing is not None:
                 end_row = source.point(closing)["line"] - 1
-                after = source.code[closing + 1:source.starts[end_row] + len(source.code_lines[end_row])]
+                after = code[closing + 1:source.starts[end_row] + len(code_lines[end_row])]
                 if re.fullmatch(r"[ \t]*begin(?:[ \t]*:[ \t]*\w+)?\s*", after) and not any(
                     row in conditional for row in range(i + 1, end_row + 1)
                 ):
@@ -416,15 +475,15 @@ def indentation(source, module_rows=None):
         rhs = re.match(r"(?:assign|localparam|parameter)\b[^;]*?(?<![=!<>])=(?!=)", statement)
         if rhs and ";" not in statement and "head)" not in stack:
             start = source.starts[i]
-            semicolon = source.code.find(";", start + len(line))
+            semicolon = code.find(";", start + len(line))
             if semicolon != -1:
                 end_row = source.point(semicolon)["line"] - 1
-                tail = source.code[start + len(line):semicolon]
+                tail = code[start + len(line):semicolon]
                 if not any(row in conditional for row in range(i + 1, end_row + 1)) and not re.search(
                     r"\b(?:assign|begin|end|endmodule|localparam|parameter)\b", tail
                 ):
                     if key in {"parameter", "localparam"} and statement.endswith("=") and end_row == i + 1:
-                        following = source.code_lines[end_row]
+                        following = code_lines[end_row]
                         leading = len(following) - len(following.lstrip(" \t"))
                         if len(following[:leading].expandtabs(4)) != expected + 4:
                             yield source.line(end_row, f"折行参数的右值应从第 {expected + 5} 列开始。")
@@ -615,31 +674,33 @@ def case_table_assignment(line):
     return closing + 1 + assignment.end() if assignment else None
 
 
-def instances(source):
+def instances(source, *, code=None):
     """成组识别实例的参数覆盖和端口连接，保持所属实例的起点。"""
+    if code is None:
+        code = source.code
     excluded = {"module", "interface", "program", "function", "task", "property", "sequence",
                 "return", "assert", "assume", "cover", "restrict", "else", "begin", "end",
                 "if", "case", "casez", "casex", "for", "foreach", "while", "repeat", "with",
                 "always", "always_ff", "always_comb", "always_latch", "assign", "initial",
                 "and", "or", "not", "xor", "xnor", "nand", "nor", "buf", "tran", "cmos"}
-    for match in re.finditer(r"^[ \t]*(\w+)[ \t]+(?:(#)[ \t]*|(\w+)[ \t]*)\(", source.code, re.M):
+    for match in re.finditer(r"^[ \t]*(\w+)[ \t]+(?:(#)[ \t]*|(\w+)[ \t]*)\(", code, re.M):
         if match[1] in excluded:
             continue
         opening = match.end() - 1
-        closing, items = read_list(source.code, opening)
+        closing, items = read_list(code, opening)
         if closing is None:
             continue
         panels = []
         if match[2]:
-            instance = re.match(r"[ \t\r\n]*(\w+)[ \t]*\(", source.code[closing+1:])
+            instance = re.match(r"[ \t\r\n]*(\w+)[ \t]*\(", code[closing+1:])
             if not instance:
                 continue
             panels.append((opening, closing, "parameter", items))
             opening = closing + instance.end()
-            closing, items = read_list(source.code, opening)
+            closing, items = read_list(code, opening)
             if closing is None:
                 continue
-        if re.match(r"[ \t\r\n]*;", source.code[closing+1:]):
+        if re.match(r"[ \t\r\n]*;", code[closing+1:]):
             panels.append((opening, closing, "port", items))
             yield match.start(), panels
 

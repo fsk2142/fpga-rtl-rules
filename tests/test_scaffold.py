@@ -2,6 +2,8 @@
 
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,7 @@ SCRIPT = (
     Path(__file__).resolve().parents[1]
     / "skills/fpga-module-scaffold/scripts/scaffold_module.py"
 )
+RTL_RULES = SCRIPT.parents[2] / "fpga-rtl-rules"
 
 
 class ScaffoldTest(unittest.TestCase):
@@ -23,11 +26,11 @@ class ScaffoldTest(unittest.TestCase):
         self.original_readme = b"\xef\xbb\xbf# Subsystem\r\n\r\nKeep this text.\r\n"
         self.readme.write_bytes(self.original_readme)
 
-    def scaffold(self, name, *options):
+    def scaffold(self, name, *options, clock="i_clk", script=SCRIPT):
         return subprocess.run(
             [
-                sys.executable, str(SCRIPT), "--subsystem", str(self.subsystem),
-                "--name", name, "--clock", "i_clk=8", *options,
+                sys.executable, str(script), "--subsystem", str(self.subsystem),
+                "--name", name, "--clock", f"{clock}=8", *options,
             ],
             capture_output=True,
             encoding="utf-8",
@@ -58,7 +61,9 @@ class ScaffoldTest(unittest.TestCase):
             expected,
         )
         metadata = json.loads((module / ".fpga-workbench.json").read_text(encoding="utf-8"))
-        self.assertEqual(metadata, {"kind": "module", "spec": "spec/spec.md"})
+        self.assertEqual(metadata, {
+            "kind": "module", "spec": "spec/spec.md", "clocks": {"i_clk": "8"},
+        })
         for bench in ("tb_unit_demo.sv", "tb_unit_demo_cov.sv"):
             self.assertIn('`include "unit_demo_tb_common.svh"',
                           (module / "verif" / bench).read_text(encoding="utf-8"))
@@ -75,6 +80,8 @@ class ScaffoldTest(unittest.TestCase):
         result = self.scaffold("unit_dual", "--clock", "i_aux_clk=12.5", "--part", "xc7a100tfgg484-2")
         self.assertEqual(result.returncode, 0, result.stderr)
         module = self.subsystem / "unit_dual"
+        metadata = json.loads((module / ".fpga-workbench.json").read_text(encoding="utf-8"))
+        self.assertEqual(metadata["clocks"], {"i_clk": "8", "i_aux_clk": "12.5"})
         constraints = (module / "synth/unit_dual.xdc").read_text(encoding="utf-8")
         self.assertIn("create_clock -name i_clk -period 8", constraints)
         self.assertIn("create_clock -name i_aux_clk -period 12.5", constraints)
@@ -106,6 +113,78 @@ class ScaffoldTest(unittest.TestCase):
                 self.assertNotEqual(self.scaffold(name, *options).returncode, 0)
                 self.assertEqual(list(self.subsystem.iterdir()), [self.readme])
                 self.assertEqual(self.readme.read_bytes(), self.original_readme)
+
+    def test_selected_template_matches_both_benches_and_the_spec(self):
+        for profile, ports in (
+            ("register", {"i_en", "i_data", "o_data"}),
+            ("fsm", {"i_start", "i_complete", "o_busy", "o_done"}),
+            ("axis", {"s_axis_tvalid", "s_axis_tready", "s_axis_tdata", "s_axis_tlast",
+                      "m_axis_tvalid", "m_axis_tready", "m_axis_tdata", "m_axis_tlast"}),
+        ):
+            with self.subTest(profile=profile):
+                name = f"unit_{profile}"
+                result = self.scaffold(name, "--template", profile, clock="i_core_clock")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                module = self.subsystem / name
+                rtl = (module / f"rtl/{name}.sv").read_text(encoding="utf-8")
+                spec = (module / "spec/spec.md").read_text(encoding="utf-8")
+                bench = (module / f"verif/{name}_tb_common.svh").read_text(encoding="utf-8")
+                constraints = (module / f"synth/{name}.xdc").read_text(encoding="utf-8")
+                expected = ports | {"i_core_clock", "i_rst_n"}
+                self.assertEqual(
+                    set(re.findall(r"^\s*(?:input|output)\s+wire\s+(?:\[.*?\]\s+)?(\w+)", rtl, re.M)),
+                    expected,
+                )
+                self.assertEqual(set(re.findall(r"^\s*\.(\w+)\(", bench, re.M)), expected)
+                self.assertEqual(set(re.findall(r"^\| `(\w+)` \| (?:输入|输出)", spec, re.M)), expected)
+                self.assertIn(f"module {name} ", rtl)
+                self.assertIn(f"{name} ", bench)
+                self.assertEqual(".DATA_W" in bench, profile != "fsm")
+                self.assertIn("get_inst_coverage()", bench)
+                self.assertIn("get_ports {i_core_clock}", constraints)
+                for top in (f"tb_{name}", f"tb_{name}_cov"):
+                    source = (module / f"verif/{top}.sv").read_text(encoding="utf-8")
+                    self.assertIn(f'`include "{name}_tb_common.svh"', source)
+
+    def test_single_clock_profiles_reject_extra_clocks(self):
+        for profile in ("fsm", "axis"):
+            with self.subTest(profile=profile):
+                result = self.scaffold("unit_bad", "--template", profile, "--clock", "i_aux_clk=12")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("one --clock", result.stderr)
+                self.assertEqual(list(self.subsystem.iterdir()), [self.readme])
+
+    def test_fsm_rejects_clock_conflicting_with_a_control_port(self):
+        result = self.scaffold("unit_bad", "--template", "fsm", clock="i_start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("generated signal names", result.stderr)
+        self.assertEqual(list(self.subsystem.iterdir()), [self.readme])
+
+    def test_standalone_scaffold_discovers_project_rtl_rules(self):
+        copied_skill = self.subsystem / "standalone/fpga-module-scaffold"
+        shutil.copytree(SCRIPT.parents[1], copied_skill)
+        shutil.copytree(RTL_RULES / "assets", self.subsystem / ".agents/skills/fpga-rtl-rules/assets")
+        result = self.scaffold("unit_standalone", "--template", "fsm",
+                               script=copied_skill / f"scripts/{SCRIPT.name}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.subsystem / "unit_standalone/rtl/unit_standalone.sv").is_file())
+
+    def test_explicit_rtl_rules_directory_is_used_instead_of_the_bundled_skill(self):
+        override = self.subsystem / "rtl-rules-override"
+        shutil.copytree(RTL_RULES / "assets", override / "assets")
+        source = override / "assets/templates/rtl_fsm_template.sv"
+        source.write_text(source.read_text(encoding="utf-8").replace(
+            "// Author       : FSK", "// Author       : ABC"), encoding="utf-8")
+        result = self.scaffold("unit_override", "--template", "fsm", "--rtl-rules-dir", str(override))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rtl = (self.subsystem / "unit_override/rtl/unit_override.sv").read_text(encoding="utf-8")
+        self.assertIn("// Author       : ABC", rtl)
+
+    def test_invalid_explicit_rtl_rules_directory_does_not_fall_back(self):
+        result = self.scaffold("unit_bad", "--rtl-rules-dir", str(self.subsystem / "missing"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rtl_register_template.sv", result.stderr)
+        self.assertEqual(list(self.subsystem.iterdir()), [self.readme])
 
 
 if __name__ == "__main__":

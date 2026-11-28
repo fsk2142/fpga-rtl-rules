@@ -1,17 +1,17 @@
 ---
 name: fpga-module-scaffold
-description: "用于新建独立 FPGA IP 模块、初始化 .fpga-workbench.json 与 rtl/spec/synth/verif 四分目录、登记子系统 README，支持单时钟和多时钟。"
+description: "新建 FPGA 模块、搭 IP 骨架或生成寄存器、状态机 FSM、AXI-Stream 模板时使用。初始化模块标记和 rtl/spec/synth/verif 目录。"
 ---
 
 # 新建 FPGA IP 模块
 
-从需求确认子系统根目录、新模块名、时钟输入端口和周期（ns）。每个时钟都需要实际周期。器件已知时提供 Vivado 器件串，待定时在综合运行前提供。脚手架使用通用使能寄存器作为可运行示例，各域独立使用同步低有效复位。实现目标模块前，按实际接口、复位和行为修改 RTL、约束、双 TB 和规格。
+从需求确认子系统根目录、新模块名、时钟输入端口和周期（ns）。每个时钟都需要实际周期。器件已知时提供 Vivado 器件串，待定时在综合运行前提供。选择 `register`、`fsm` 或 `axis`，按实际接口、复位和行为调整生成的 RTL、约束、双 TB 和规格。
 
 ```powershell
-python -X utf8 -B "<skill>/scripts/scaffold_module.py" --subsystem "<subsystem>" --name sample_ip --clock i_clk=8 --clock i_aux_clk=12.5 --part xc7a100tfgg484-2
+python -B "<rtl-skill>/scripts/fsk_wb.py" new --subsystem "<subsystem>" --name sample_ip --clock i_clk=8 --template axis
 ```
 
-单时钟模块使用一个 `--clock`。模块名采用小写下划线形式，时钟输入端口以 `i_` 开头。生成器复用 [RTL 模板](../fpga-rtl-rules/assets/templates/rtl_register_template.sv)并使用本技能的 [工程模板](assets/templates/)。目标为尚不存在的子目录。子系统 `README.md` 中的自动维护清单为每个模块登记一次规格链接，采用 UTF-8。
+默认 `register` 可重复传入 `--clock`，`fsm` 和 `axis` 使用单时钟。模块名采用小写下划线形式，时钟输入端口以 `i_` 开头。用 `new --help` 查看选项。分开放置两个技能时，可直接调用本技能的 `scripts/scaffold_module.py`，并用 `--rtl-rules-dir` 指定 RTL Skill。目标为尚不存在的子目录。子系统 `README.md` 的模块清单以 UTF-8 登记规格链接。
 
 ## 验收
 

@@ -50,9 +50,9 @@ assign 按章节、分支及空行分组，每组有副标题和功能说明，�
 
 ## R46 声明属性的留白与附着
 
-属性的 (* 与 *) 内侧各留一个空格，如 (* ASYNC_REG = "TRUE" *)；(*ASYNC_REG = "TRUE"*) 不合规。同一行属性后字段遵守声明网格；独立属性行随修饰对象缩进，超宽可保留独立行。属性不是块注释，值、字符串空白、多个声明的绑定及条件作用区均须保留。
+属性的 `(*` 与 `*)` 内侧各留一个空格，例如 `(* ASYNC_REG = "TRUE" *)` 或 `(* DONT_TOUCH = "TRUE", max_fanout = 64 *)`。保留属性值、字符串空白、修饰对象和条件编译作用域。字符串和注释中的同形文字保留原义。
 
-多属性或较长属性优先在声明正上方独立起行，模块级信号从第 17 列开始，声明自身回到第 17/25/69 列。用逗号和空格分隔同一 `(* ... *)` 内的属性。`ram_style` 挂在实际存储数组上，取值与推断结果按目标器件核对。新写自有 RTL 禁止 `(* full_case *)`、`(* parallel_case *)` 和等价的综合元注释；审查既有代码时先验证原优化假设及仿真与综合差异再修改。见[方言片段](../../assets/snippets/dialect-examples.md)、[RAM_STYLE](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/RAM_STYLE)及 [Vivado 综合元注释](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Verilog-Meta-Comment-Support)。
+模块直属信号的属性按 R05 独立成行，声明按 R06 对齐。生成分支中的独立属性行随修饰对象缩进。其他允许同一行的属性后字段遵守适用的声明网格。用逗号和空格分隔同一 `(* ... *)` 内的属性。`ram_style` 挂在实际存储数组上，取值与推断结果按目标器件核对。新写自有 RTL 禁止 `(* full_case *)`、`(* parallel_case *)` 和等价的综合元注释；审查既有代码时先验证原优化假设及仿真与综合差异再修改。见[方言片段](../../assets/snippets/dialect-examples.md)、[RAM_STYLE](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/RAM_STYLE)及 [Vivado 综合元注释](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Verilog-Meta-Comment-Support)。
 
 ## P1 端口命名
 

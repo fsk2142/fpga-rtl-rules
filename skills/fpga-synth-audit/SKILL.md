@@ -1,6 +1,6 @@
 ---
 name: fpga-synth-audit
-description: "编写、检查或运行 FSK FPGA 模块的 Vivado OOC 综合、XDC 和 CDC 检查，维护 synth.md 及综合检查摘要。"
+description: "跑 Vivado OOC 综合、查 XDC 时序约束、WNS、FPGA 资源或 CDC 时使用。核对并记录可追溯的综合报告。"
 ---
 
 # FPGA OOC 综合与 CDC

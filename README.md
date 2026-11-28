@@ -29,18 +29,29 @@ Antigravity 在 `write_to_file`、`replace_file_content` 或 `multi_replace_file
 
 ### Codex 与 DeepSeek Harness
 
-将 `skills/` 内所需技能的完整目录复制到目标工程的 `.agents/skills/`，保持五个目录的同级结构。仅需 RTL 指导时可单独复制 `fpga-rtl-rules/`；使用脚手架时同时安装核心技能。将 [工程约定](rules/AGENTS.md) 的正文合并到目标工程根目录已有的 `AGENTS.md`。DeepSeek Harness 若已有同名技能放在 `.dsh/skills/`，同步更新该优先目录中的版本。自定义配置需启用文件系统技能发现和工程说明加载。 [Codex 技能装载](https://developers.openai.com/api/reference/cli) · [Codex 工程说明](https://learn.chatgpt.com/docs/agent-configuration/agents-md) · [DeepSeek 技能发现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md) · [DeepSeek 工程说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/context/agent-instructions/README.md)
+从插件根目录执行。升级到新版后，在同一目标重跑命令。
+
+```powershell
+python -B scripts/install_to_project.py --target "C:\Work\demo" --host all
+```
+
+`--host codex` 和 `--host all` 安装到工程的 `.agents/skills/`，`--host deepseek` 使用 `.dsh/skills/`。安装器同步五个技能和工程根 `AGENTS.md` 的 Workbench 标记区。默认复制文件，开发时可用 `--mode symlink`。如有同名旧版或自定义修改，安装器会显示冲突路径。仅需 RTL 指导时也可单独复制 `fpga-rtl-rules/`。自定义宿主配置需启用文件系统技能发现和工程说明加载。[Codex 技能装载](https://learn.chatgpt.com/docs/build-skills) · [DeepSeek 技能发现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md)
 
 在这些宿主中，交付时按 [RTL Skill](skills/fpga-rtl-rules/SKILL.md) 的命令行步骤运行同一 `core` 检查。Antigravity 自动钩子属于该宿主的生命周期集成。
 
-## 模块生成
+## 命令行
 
-以下示例从插件根目录执行。
+在插件目录使用 `scripts/fsk_wb.py`，也可用 `fpga-rtl-rules/scripts/fsk_wb.py` 的安装路径。在每个子命令后加 `--help` 查看选项。
 
 ```powershell
-python .\skills\fpga-module-scaffold\scripts\scaffold_module.py --subsystem "C:\Work\demo" --name pulse_counter --clock i_clk=8
+python -B scripts/fsk_wb.py check --profile core --root "C:\Work\demo" "C:\Work\demo\counter\rtl\counter.sv"
+python -B scripts/fsk_wb.py tidy --dry-run --root "C:\Work\demo" "C:\Work\demo\counter\rtl\counter.sv"
+python -B scripts/fsk_wb.py new --subsystem "C:\Work\demo" --name pulse_counter --clock i_clk=8 --template register
+python -B scripts/fsk_wb.py status "C:\Work\demo" --json
 ```
 
-模块标记与四个目录跟随模块版本。规格位于 `spec/`，验证和综合运行各自保留证据。已有项目优先使用自己的清单、约束和仿真库。
+`new` 需要同级脚手架 Skill。默认的 `register` 支持多时钟，`fsm` 和 `axis` 生成单时钟 RTL 和对应的功能与覆盖 TB。直接调用 `scaffold_module.py` 时可用 `--rtl-rules-dir` 指定模板所在技能。
+
+`status` 只读扫描模块标记、RTL 数量、已声明的时钟和现有验证或综合证据。没有时钟元数据时显示未知，并独立显示 CDC 脚本是否存在。证据文件早于最新 RTL 时标为可能过期。用 `--check` 即时跑只读 `core`，或用 `--core-report` 读取同工程根的现有报告。后者核对检查器版本、规则集和模块自有源码摘要。
 
 [Antigravity 插件格式](https://antigravity.google/docs/build-plugins/) · [生命周期钩子](https://antigravity.google/docs/hooks/)

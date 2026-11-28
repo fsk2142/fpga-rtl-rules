@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "fsk-fpga-workbench",
   "displayName": "FSK FPGA Workbench",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "面向 FSK FPGA 子系统的 RTL 规则、模块骨架、QuestaSim 验证、Vivado 综合和交接工具。",
   "repository": "https://github.com/fsk2142/fsk-fpga-workbench",
   "author": { "name": "FSK" },

@@ -464,7 +464,8 @@ def run(argv=None, single=None):
             input_ports = index_input_ports(port_sources)
     signature, previous = load_snapshot(snapshot, root, ids, waivers, (fixed_ports, input_ports, parameterized_ports),
                                         project=project, dependency_paths=dependency_paths) if args.cache else ("", {})
-    report = {"schema_version": 1, "profile": profile, "rules": ids, "files": []}
+    report = {"schema_version": 1, "profile": profile, "rules": ids,
+              "checker_signature": checker_signature(), "files": []}
     counts = Counter()
     for path in paths:
         record = {"path": report_path(path, root), "rules": []}
@@ -560,6 +561,17 @@ def save_json(output, data, compressed=False):
         temp.unlink(missing_ok=True)
 
 
+@lru_cache(maxsize=1)
+def checker_signature():
+    """记录检查实现版本，供报告和快照判断证据是否过期。"""
+    digest = hashlib.sha256()
+    scripts = [*HOME.glob("fpga_rtl_format_check_*.py"), *Path(__file__).parent.glob("*.py")]
+    for script in sorted(scripts):
+        digest.update(script.relative_to(HOME).as_posix().encode("utf-8") + b"\0")
+        digest.update(script.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()
+
+
 def load_snapshot(path, root, ids, waivers, fixed_ports=None, *, project=None, dependency_paths=()):
     """源码内容之外按检查器版本、选择范围和例外失效。"""
     identity = [str(root.resolve()), str(project), ids, sorted(waivers.items()), fixed_ports]
@@ -568,8 +580,7 @@ def load_snapshot(path, root, ids, waivers, fixed_ports=None, *, project=None, d
     if {"R65", "O02"}.intersection(ids):
         identity.append(load_rules()["R65"].cache_signature(project, dependency_paths=dependency_paths))
     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8"))
-    for script in sorted([*HOME.glob("fpga_rtl_format_check_*.py"), *Path(__file__).parent.glob("*.py")]):
-        digest.update(script.read_bytes())
+    digest.update(checker_signature().encode("ascii"))
     signature = digest.hexdigest()
     try:
         with gzip.open(path, "rt", encoding="utf-8") as handle:

@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+import json
 import os
 from pathlib import Path
 import re
@@ -14,7 +15,7 @@ from tempfile import TemporaryDirectory
 
 SKILL = Path(__file__).resolve().parents[1]
 TEMPLATES = SKILL / "assets/templates"
-RTL_TEMPLATE = SKILL.parent / "fpga-rtl-rules/assets/templates/rtl_register_template.sv"
+SKILL_DIRS = (".dsh/skills", ".agents/skills", "skills", ".codex/skills", ".claude/skills")
 IDENTIFIER = r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*"
 WINDOWS_DEVICE = r"con|prn|aux|nul|com[1-9]|lpt[1-9]"
 # Lowercase SystemVerilog keywords are reserved for the unescaped module name.
@@ -60,6 +61,90 @@ class Domain:
             "data_d": f"data{suffix}_d",
         }
 
+    @property
+    def time_literal(self):
+        return f"{self.period}ns" if "." in self.period else f"{self.period}.0ns"
+
+
+@dataclass(frozen=True)
+class Profile:
+    rtl_module: str
+    ports: tuple
+    functionality: str
+    protocol: str
+    parameters: str
+    checks: str
+    coverage: str
+
+
+DATA_WIDTH = "`DATA_W` 为正整数，默认 32，单位为比特。"
+PROFILES = {
+    "register": Profile(
+        "rtl_register_template",
+        (("i_en", "输入", "1", "采样使能"),
+         ("i_data", "输入", "`DATA_W`", "待采样数据"),
+         ("o_data", "输出", "`DATA_W`", "寄存器当前值")),
+        "骨架示例提供正沿使能数据寄存器。各域同步复位时清零；使能有效时采样输入；未使能时保持。复位优先于使能。",
+        "示例使用简单的使能采样接口。",
+        DATA_WIDTH,
+        "按各域检查复位优先、使能采样、未使能保持和超时",
+        "为各时钟域采样复位、采样和保持的功能覆盖 bin",
+    ),
+    "fsm": Profile(
+        "rtl_fsm_template",
+        (("i_start", "输入", "1", "空闲时启动请求"),
+         ("i_complete", "输入", "1", "运行时完成请求"),
+         ("o_busy", "输出", "1", "运行状态"),
+         ("o_done", "输出", "1", "完成脉冲")),
+        "三状态控制器在空闲时接受启动，在运行中等待完成。同步复位优先返回空闲。",
+        "空闲态采样 `i_start` 后进入运行态。运行态采样 `i_complete` 后进入完成态。"
+        "完成态置位 `o_done` 一个周期，随后返回空闲，该采样沿忽略启动请求。未使用的已知编码在 RTL 中返回空闲。",
+        "此模块无参数。",
+        "检查启动、忙态保持、完成脉冲、完成周期忽略启动、复位中断和超时",
+        "采样启动、忙态保持、完成、返回空闲和复位场景的功能覆盖 bin",
+    ),
+    "axis": Profile(
+        "rtl_axis_datapath_template",
+        (("s_axis_tvalid", "输入", "1", "输入事务有效"),
+         ("s_axis_tready", "输出", "1", "允许接收输入"),
+         ("s_axis_tdata", "输入", "`DATA_W`", "输入载荷"),
+         ("s_axis_tlast", "输入", "1", "输入末拍标志"),
+         ("m_axis_tvalid", "输出", "1", "输出事务有效"),
+         ("m_axis_tready", "输入", "1", "下游允许接收"),
+         ("m_axis_tdata", "输出", "`DATA_W`", "输出载荷"),
+         ("m_axis_tlast", "输出", "1", "输出末拍标志")),
+        "单时钟 AXIS 单级弹性流水，每拍可同时送出旧事务和装入新事务。同步复位清空有效标志。",
+        "在复位释放后，事务由正沿上的 TVALID 和 TREADY 同时有效判定。"
+        "输出停顿时保持 TVALID、TDATA 和 TLAST。无效输出的载荷未定义。"
+        "TREADY 具有组合反向路径。接口包含 TDATA、TLAST、TVALID 和 TREADY。",
+        DATA_WIDTH,
+        "检查单拍接收、反压保持、同时收发、排空、占用中复位和超时",
+        "采样接收、停顿、同时收发、排空和复位场景的功能覆盖 bin",
+    ),
+}
+
+
+def find_rtl_template(profile, subsystem, override):
+    subpath = Path("assets/templates") / f"{profile.rtl_module}.sv"
+    if override is not None:
+        path = override.expanduser() / subpath
+        if not path.is_file():
+            raise ValueError(f"--rtl-rules-dir does not contain {path}")
+        return path
+
+    roots = [SKILL.parent / "fpga-rtl-rules"]
+    for project in (subsystem, Path.cwd()):
+        for parent in (project, *project.parents):
+            roots.extend(parent / directory / "fpga-rtl-rules" for directory in SKILL_DIRS)
+    for key in ("DSH_HOME", "DSH_AGENTS_HOME", "CODEX_HOME"):
+        if home := os.environ.get(key):
+            roots.append(Path(home).expanduser() / "skills/fpga-rtl-rules")
+    roots.extend(Path.home() / directory / "fpga-rtl-rules" for directory in SKILL_DIRS)
+    for root in dict.fromkeys(roots):
+        if (root / subpath).is_file():
+            return root / subpath
+    raise ValueError(f"Cannot find {subpath.name}; install fpga-rtl-rules or supply --rtl-rules-dir")
+
 
 def parse_domain(index, raw):
     clock, _, period = raw.partition("=")
@@ -82,8 +167,8 @@ def expand_domains(template, domains):
     return blocks
 
 
-def render_rtl(name, domains):
-    text = RTL_TEMPLATE.read_text(encoding="utf-8")
+def render_rtl(name, domains, template, rtl_template):
+    text = rtl_template.read_text(encoding="utf-8")
     current_date = date.today().isoformat()
     fields = {
         "File Name    ": f"{name}.sv",
@@ -94,6 +179,14 @@ def render_rtl(name, domains):
     for label, value in fields.items():
         text = re.sub(rf"^// {label}:.*$", f"// {label}: {value}".ljust(84) + "//",
                       text, count=1, flags=re.MULTILINE)
+
+    rtl_module = PROFILES[template].rtl_module
+    text, count = re.subn(rf"^module\s+{rtl_module}\b", f"module {name}", text,
+                          count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError(f"{rtl_template} is missing the expected module {rtl_module}")
+    if template != "register":
+        return re.sub(r"\bi_clk\b", domains[0].clock, text)
 
     if len(domains) > 1:
         text = text.replace(
@@ -109,7 +202,7 @@ def render_rtl(name, domains):
         start = text.index(f"//---- {title} ----")
         end = text.index("\n\n//====", start)
         text = text[:start] + "\n\n".join(expand_domains(text[start:end], domains)) + text[end:]
-    return text.replace("module rtl_register_template # (", f"module {name} # (", 1)
+    return text
 
 
 def bench_domain(domain):
@@ -119,9 +212,7 @@ def bench_domain(domain):
         width = "[DATA_W-1:0] " if port == domain.names["i_data"] else ""
         signals.append(f"    logic {width}{port} = '0;")
     signals.append(f"    wire [DATA_W-1:0] {domain.names['o_data']};")
-    signals.append(f"    always #({domain.period}.0ns / 2.0) {domain.clock} = ~{domain.clock};"
-                   if "." not in domain.period else
-                   f"    always #({domain.period}ns / 2.0) {domain.clock} = ~{domain.clock};")
+    signals.append(f"    always #({domain.time_literal} / 2.0) {domain.clock} = ~{domain.clock};")
     connections = [f"        .{port}({port})" for port in (domain.clock, *inputs, domain.names["o_data"])]
     task = (TEMPLATES / "verif/domain_task.inc").read_text(encoding="utf-8")
     task_values = {key.upper(): value for key, value in domain.names.items()}
@@ -133,31 +224,9 @@ def substitute(source, values):
     return re.sub(r"@@([A-Z0-9_]+)@@", lambda match: values[match[1]], source)
 
 
-def render_templates(name, domains, part):
+def register_bench_values(domains):
     rendered_domains = [bench_domain(domain) for domain in domains]
-    rtl_ports = [
-        f"| `{d.clock}` | 输入 | 1 | 第 {d.index} 域正沿时钟 |"
-        f"\n| `{d.names['i_rst_n']}` | 输入 | 1 | 同步低有效复位 |"
-        f"\n| `{d.names['i_en']}` | 输入 | 1 | 采样使能 |"
-        f"\n| `{d.names['i_data']}` | 输入 | `DATA_W` | 待采样数据 |"
-        f"\n| `{d.names['o_data']}` | 输出 | `DATA_W` | 寄存器当前值 |"
-        for d in domains
-    ]
-    values = {
-        "MODULE": name,
-        "PART": part or "",
-        "PART_DOC": f"`{part}`" if part else "待指定。执行综合时用 `-tclargs <part>` 提供器件。",
-        "DOMAIN_ROWS": "\n".join(
-            f"| {d.index} | `{d.clock}` | {d.period} | `{d.names['i_rst_n']}` |"
-            for d in domains
-        ),
-        "PORT_ROWS": "\n".join(rtl_ports),
-        "CLOCKS": " ".join(domain.clock for domain in domains),
-        "CLOCK_CONSTRAINTS": "\n".join(
-            "create_clock -name {clock} -period {period} [get_ports {{{clock}}}]".format(
-                clock=d.clock, period=d.period,
-            ) for d in domains
-        ),
+    return {
         "TB_SIGNALS": "\n\n".join(signals for signals, _, _ in rendered_domains),
         "TB_CONNECTIONS": ",\n".join(
             connection for _, connections, _ in rendered_domains for connection in connections
@@ -172,7 +241,44 @@ def render_templates(name, domains, part):
             f'            $fatal(1, "Domain {d.index} smoke bins incomplete");'
             for d in domains
         ),
-        "TB_TIMEOUT": f"{max(Decimal(d.period) for d in domains) * 8:f}ns",
+    }
+
+
+def render_templates(name, domains, part, template, rtl_template):
+    profile = PROFILES[template]
+    rtl_ports = []
+    for domain in domains:
+        names = domain.names
+        ports = (("i_clk", "输入", "1", f"第 {domain.index} 域正沿时钟"),
+                 ("i_rst_n", "输入", "1", "同步低有效复位"), *profile.ports)
+        rtl_ports.extend(f"| `{names.get(port, port)}` | {direction} | {width} | {description} |"
+                         for port, direction, width, description in ports)
+    values = {
+        "MODULE": name,
+        "PART": part or "",
+        "PART_DOC": f"`{part}`" if part else "待指定。执行综合时用 `-tclargs <part>` 提供器件。",
+        "FUNCTIONALITY": profile.functionality,
+        "PROTOCOL": profile.protocol,
+        "PARAMETERS": profile.parameters,
+        "VERIF_CHECKS": profile.checks,
+        "VERIF_COVERAGE": profile.coverage,
+        "DOMAIN_DOC": (
+            "示例各域独立工作。实现目标功能时据实际需求登记时钟关系和跨域传输。"
+            if template == "register" else "示例为单时钟域。"
+        ),
+        "DOMAIN_ROWS": "\n".join(
+            f"| {d.index} | `{d.clock}` | {d.period} | `{d.names['i_rst_n']}` |"
+            for d in domains
+        ),
+        "PORT_ROWS": "\n".join(rtl_ports),
+        "CLOCK_PERIODS": json.dumps({domain.clock: domain.period for domain in domains}),
+        "CLOCKS": " ".join(domain.clock for domain in domains),
+        "CLOCK_CONSTRAINTS": "\n".join(
+            "create_clock -name {clock} -period {period} [get_ports {{{clock}}}]".format(
+                clock=d.clock, period=d.period,
+            ) for d in domains
+        ),
+        "TB_TIMEOUT": f"{max(Decimal(d.period) for d in domains) * (8 if template == 'register' else 16):f}ns",
         "CDC_DOC": (
             "\n多时钟 CDC 报告使用本次综合检查点，从模块根目录运行以下命令。\n\n"
             "```powershell\nvivado -mode batch -source synth/report_cdc.tcl\n```\n\n"
@@ -180,12 +286,19 @@ def render_templates(name, domains, part):
             if len(domains) > 1 else ""
         ),
     }
-    files = {Path("rtl") / f"{name}.sv": render_rtl(name, domains)}
+    if template == "register":
+        values.update(register_bench_values(domains))
+    else:
+        values.update(I_CLK=domains[0].clock, TB_PERIOD=domains[0].time_literal)
+
+    files = {Path("rtl") / f"{name}.sv": render_rtl(name, domains, template, rtl_template)}
     for source in sorted(TEMPLATES.rglob("*.tmpl")):
         if len(domains) == 1 and source.name == "report_cdc.tcl.tmpl":
             continue
         file = source.relative_to(TEMPLATES).as_posix().removesuffix(".tmpl")
         file = Path(substitute(file, values))
+        if template != "register" and source.name == "@@MODULE@@_tb_common.svh.tmpl":
+            source = source.with_name(f"{template}_tb.inc")
         files[file] = substitute(source.read_text(encoding="utf-8"), values)
     return files
 
@@ -267,6 +380,10 @@ def main():
     parser.add_argument("--clock", action="append", required=True, metavar="PORT=PERIOD_NS",
                         help="Input clock and period in ns; repeat for each independent domain")
     parser.add_argument("--part", help="Vivado part string; may also be supplied at synthesis time")
+    parser.add_argument("--template", choices=PROFILES, default="register",
+                        help="RTL and testbench template (default: register)")
+    parser.add_argument("--rtl-rules-dir", type=Path,
+                        help="fpga-rtl-rules skill directory containing assets/templates")
     args = parser.parse_args()
     try:
         if (not re.fullmatch(IDENTIFIER, args.name) or args.name in SV_KEYWORDS
@@ -275,7 +392,13 @@ def main():
         if args.part is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]*", args.part):
             raise ValueError("Invalid Vivado part string")
         domains = [parse_domain(index, raw) for index, raw in enumerate(args.clock, 1)]
-        all_ports = [port for domain in domains for port in domain.names.values()]
+        profile = PROFILES[args.template]
+        if args.template != "register" and len(domains) != 1:
+            raise ValueError(f"The {args.template} template requires exactly one --clock")
+        if args.template == "register":
+            all_ports = [port for domain in domains for port in domain.names.values()]
+        else:
+            all_ports = [domains[0].clock, "i_rst_n", *(port for port, *_ in profile.ports)]
         if len(set(all_ports)) != len(all_ports):
             raise ValueError("Clock port names must be distinct from each other and the generated signal names")
         if not args.subsystem.is_dir() or linked(args.subsystem):
@@ -283,7 +406,9 @@ def main():
         subsystem = args.subsystem.resolve()
         if (subsystem / ".fpga-workbench.json").exists():
             raise ValueError("--subsystem must refer to a subsystem, outside any module")
-        module = create_module(subsystem, args.name, render_templates(args.name, domains, args.part))
+        rtl_template = find_rtl_template(profile, subsystem, args.rtl_rules_dir)
+        files = render_templates(args.name, domains, args.part, args.template, rtl_template)
+        module = create_module(subsystem, args.name, files)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(module)

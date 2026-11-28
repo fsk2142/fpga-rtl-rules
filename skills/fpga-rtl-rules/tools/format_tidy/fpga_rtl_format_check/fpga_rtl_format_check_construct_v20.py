@@ -3,7 +3,7 @@
 
 import re
 from fpga_rtl_format_common import Finding, run
-from fpga_rtl_format_common.layout import SUBLIKE, standalone_comments
+from fpga_rtl_format_common.layout import SUBLIKE, attribute_layout, standalone_comments
 
 
 RULE_ID = "V20"
@@ -20,10 +20,19 @@ PLACEHOLDER = re.compile(r"(?:todo|tbd|n/?a|无|待补|待确认|同上)[\s.!。
 def check(source):
     """检查初值及可能的层次引用，仅对紧邻标记的变量声明应用例外。"""
     comments = {row: comment for row, comment, _ in standalone_comments(source)}
+    code, lines, attached = attribute_layout(source)
+    attribute_rows = {
+        row
+        for target, attributes in attached.items() if INITIALIZER.match(lines[target])
+        for attribute in attributes
+        for row in range(source.point(attribute.start())["line"] - 1,
+                         source.point(attribute.end() - 1)["line"])
+        if not lines[row].strip()
+    }
     reason = ""
     marker_line = 0
     in_group = False
-    for row, code in enumerate(source.code_lines):
+    for row, line in enumerate(lines):
         comment = comments.get(row, "")
         marker = EXEMPTION.match(comment)
         if marker:
@@ -33,12 +42,14 @@ def check(source):
             marker_line = row + 1
             in_group = False
             continue
+        if row in attribute_rows:
+            continue
         if reason and not in_group and comment and not comment.startswith("//====") and not SUBLIKE.match(comment):
             continuation = comment[2:].strip()
             if continuation:
                 reason += " " + continuation
             continue
-        initializer = INITIALIZER.match(code)
+        initializer = INITIALIZER.match(line)
         if initializer:
             start = source.starts[row] + initializer.start(2)
             if reason and initializer[1] != "wire":
@@ -51,7 +62,7 @@ def check(source):
                 yield Finding(start, start + 1, "声明中的赋值需核对类型及项目例外。", "review", None)
         else:
             reason = ""
-    for match in HIERARCHY.finditer(source.code):
+    for match in HIERARCHY.finditer(code):
         yield Finding(*match.span(), "可能的层次路径需核对绑定及项目例外。", "review", None)
 
 

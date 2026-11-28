@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """用途：检查 R46 声明属性的留白与附着，输出可定位的源码诊断。"""
 
-import re
 from fpga_rtl_format_common import Finding, run
+from fpga_rtl_format_common.layout import attribute_spans
 
 
 RULE_ID = "R46"
@@ -13,11 +13,10 @@ COVERAGE = "partial"
 
 def check(source):
     """读取共享源码视图并逐条报告。"""
-    for m in re.finditer(r"\(\*([ \t]*)(?:ASYNC_REG|ram_style|mark_debug)\b[^\r\n]*?([ \t]*)\*\)",source.text):
-        if any(x.start()<=m.start()<x.end() for x in source.regions):
-            continue
-        if m[1]!=" " or m[2]!=" ":
-            yield Finding(*m.span(),"声明属性两端内侧各留一空格。")
+    for attribute in attribute_spans(source):
+        body = source.text[attribute.start() + 2:attribute.end() - 2]
+        if body[:len(body) - len(body.lstrip())] != " " or body[len(body.rstrip()):] != " ":
+            yield Finding(*attribute.span(), "声明属性两端内侧各留一空格。")
 
 
 if __name__ == "__main__":

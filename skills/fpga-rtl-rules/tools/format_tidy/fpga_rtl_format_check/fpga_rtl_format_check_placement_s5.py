@@ -20,11 +20,10 @@ SIGNAL = re.compile(
 
 
 def check(source):
-    """报告有两个以上已成族词根的声明组，供核对功能归属。"""
-    headings = {row: comment for row, comment, _ in standalone_comments(source)
+    """以重复的信号名前缀提示可能需要复核的声明组。"""
+    headings = {row for row, comment, _ in standalone_comments(source)
                 if SUBTITLE.fullmatch(comment) and source.lines[row].startswith("//")}
-    for unit_start, stop, boxes in section_groups(source):
-        tcp_top = re.match(r"\s*module\s+eth_tcp_top\b", source.code_lines[unit_start])
+    for _, stop, boxes in section_groups(source):
         for (section, title), (section_end, _) in zip(boxes, [*boxes[1:], (stop, "")]):
             if title != "Registers":
                 continue
@@ -39,17 +38,6 @@ def check(source):
                     if not match:
                         break
                     names.append((row, match[1]))
-                declared = {name for _, name in names}
-                if (tcp_top and headings[first].strip() == "//---- 定时与控制状态 ----"
-                        and declared and all(name.startswith(("rto_", "ack_", "zw_", "tmr_")) for name in declared)):
-                    # 此组已按用途确认，包含恢复、应答进度和零窗口控制。
-                    continue
-                if (tcp_top and headings[first].strip() == "//---- the request and the sequence numbers from eth_tcp_fsm ----"
-                        and {"tx_req", "rto_run", "snd_una"} <= declared):
-                    end = names[-1][0]
-                    yield Finding(source.starts[first], source.starts[end] + len(source.lines[end].rstrip("\r\n")),
-                                  "该声明组已确认按发送请求与字段、定时与控制状态、序号三类拆分。")
-                    continue
                 roots = Counter(name.split("_", 1)[0] for _, name in names if "_" in name)
                 repeated = [root for root, count in roots.items() if count >= 2]
                 if len(repeated) < 2:
@@ -57,8 +45,8 @@ def check(source):
                 labels = "、".join(f"`{root}_*`" for root in repeated)
                 end = names[-1][0]
                 yield Finding(source.starts[first], source.starts[end] + len(source.lines[end].rstrip("\r\n")),
-                              f"同一副标题下有 {len(names)} 条声明，含 {labels} 等信号族，请复核是否属于同一功能。",
-                              "review", None)
+                              f"同一副标题下有 {len(names)} 条声明，名称中重复出现 {labels} 等前缀；按实际用途判断是否拆组。",
+                              "advisory", None)
 
 
 if __name__ == "__main__":

@@ -22,13 +22,14 @@ R65 从 RTL 所在目录向上寻找最近的 `.fpga-workbench.json`，范围截
 R65 同时检查该模块的 `spec/*.md`、`verif/coverage.md`，以及清单的 `guard_documents` 增补路径。`guard_documents` 的键为 `compile_order` 中的模块路径，值为该模块目录下的相对 Markdown 路径列表。无模块标记时，继续使用清单或常规 `<模块>/rtl` 布局。缺登记时返回 `review`。标记无效、指定 spec 无法读取、归属不明或宏和 include 影响检查范围时返回 `unresolved`。R65 只读取标记和文档，标记或文档内容变化会使缓存失效。
 
 ```text
-python -X utf8 -B "tools/format_tidy/fpga_rtl_format_check/fpga_rtl_format_check_all.py" --profile core --json --root "<project>" "<rtl-file>"
-python -X utf8 -B "tools/format_tidy/fpga_rtl_format_check/fpga_rtl_format_check_all.py" --root "<project>" --rule R03 --rule V16 --output "<report.json>" "<rtl-file>"
-python -X utf8 -B "tools/format_tidy/fpga_rtl_format_cleanup/fpga_rtl_format_cleanup.py" --dry-run --root "<project>" --report "<report.json>" --rule V16 "<rtl-file>"
+python -B "scripts/fsk_wb.py" check --help
+python -B "scripts/fsk_wb.py" check --profile core --json --root "<project>" "<rtl-file>"
+python -B "scripts/fsk_wb.py" check --root "<project>" --rule R03 --rule V16 --output "<report.json>" "<rtl-file>"
+python -B "scripts/fsk_wb.py" tidy --dry-run --root "<project>" --report "<report.json>" --rule V16 "<rtl-file>"
 ```
 
 `core` 覆盖文件卫生、文件头、章节、首尾指令、缩进、行宽、声明与例化列、属性空白和可判定的注释语种。实际规则见报告。`--json` 将报告写到标准输出，显式指定 `--output` 时同时保存。未指定 `--profile` 或 `--rule` 时，检查入口执行 `full`。核对待确认和语义提示各项。退出码 1 表示有已确认的严重问题，2 表示没有严重问题但仍待确认，0 表示所查范围通过。
 
 ## 修改器
 
-默认机械项为 R02、R06、R59、R61、R63、V5、V15、V16、V25。可显式指定 `--rule R03`，整理可明确识别的文件头，让中文模块说明紧接元数据末框线，再用 86 列结束线紧接 `resetall`。整理默认只预演。实际整理时确认报告与当前源哈希匹配，再将 `--dry-run` 换为 `--apply`。写回后重查相关规则并验证再次预演无改动。
+默认机械项为 R02、R06、R59、R61、R63、V5、V15、V16、V25。R06 机械整理只对齐同一行属性之后的字段。模块直属属性拆行、独立属性声明的列位和 R46 内侧留白需按检查结果处理并核对修饰对象。可显式指定 `--rule R03`，整理可明确识别的文件头，让中文模块说明紧接元数据末框线，再用 86 列结束线紧接 `resetall`。整理默认只预演。实际整理时确认报告与当前源哈希匹配，再将 `--dry-run` 换为 `--apply`。写回后重查相关规则并验证再次预演无改动。

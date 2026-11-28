@@ -1,6 +1,6 @@
 ---
 name: fpga-handoff-release
-description: "核对 FSK FPGA 子系统集成、板级参考工程、发布基线和交接文档，更新 README.md、HANDOFF.md 和相应板级工程脚本。"
+description: "核对子系统集成、板级参考工程、定版清单或交接资料时使用。维护发布基线、README.md、HANDOFF.md 和板级工程脚本。"
 ---
 
 # 子系统集成与交接

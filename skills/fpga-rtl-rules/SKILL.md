@@ -1,6 +1,6 @@
 ---
 name: fpga-rtl-rules
-description: "用于 FSK 规范下 Verilog/SystemVerilog RTL 编写、修改与静态源码审阅；Vivado 原生展开/Lint、仿真和时序执行由宿主已有对应能力承担。"
+description: "写 FPGA RTL、改 Verilog/SystemVerilog、整理 .sv/.v 格式、查代码规范时使用。按 FSK 规则检查静态源码；仿真和 Vivado 时序交给对应技能。"
 ---
 
 # fpga-rtl-rules
@@ -32,7 +32,7 @@ description: "用于 FSK 规范下 Verilog/SystemVerilog RTL 编写、修改与�
 新建或修改 RTL 文件后，宿主有 Python 3.10 或更新版本时，按[工具说明](references/format-tidy.md)对本次改动文件运行只读 `core` 检查。交付前处理已确认的违规，并记录仍待确认的项目。
 
 ```text
-python -B "<skill>/tools/format_tidy/fpga_rtl_format_check/fpga_rtl_format_check_all.py" --profile core --json --root "<project>" "<edited-rtl-file>"
+python -B "<skill>/scripts/fsk_wb.py" check --profile core --json --root "<project>" "<edited-rtl-file>"
 ```
 
 路径使用实际技能目录和工程根。仅提供 `python3` 的环境用 `python3` 执行同一命令。
