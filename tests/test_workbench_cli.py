@@ -48,7 +48,49 @@ class WorkbenchCliTest(unittest.TestCase):
         self.assertEqual(entry["synthesis"]["status"], "not_run")
         self.assertEqual(entry["verification"]["status"], "no_evidence")
         self.assertEqual(entry["core"]["status"], "not_checked")
+        self.assertIsNone(entry["xdc_primary_clocks"])
         self.assertFalse((self.project / ".format-tidy").exists())
+
+    def test_status_reports_xdc_primary_clock_declarations_for_old_markers(self):
+        (self.module / ".fpga-workbench.json").write_text(
+            '{"kind":"module","spec":"spec/spec.md"}', encoding="utf-8")
+        synth = self.module / "synth"
+        synth.mkdir()
+        (synth / "one.xdc").write_text(
+            "# create_clock -name ignored -period 4\n"
+            "create_clock -name clk -period 5 [get_ports i_clk]\n"
+            "create_generated_clock -name derived [get_pins clk_out]\n"
+            "# continuation \\\n"
+            "create_clock -name still_a_comment -period 4\n", encoding="utf-8")
+        (synth / "two.XDC").write_text(
+            "  create_clock \\\n    -name clk -period 6 [get_ports i_clk]\n"
+            "puts {create_clock -name quoted}\n",
+            encoding="utf-8")
+        (synth / "generated").mkdir()
+        (synth / "generated/ignore.xdc").write_text("create_clock -period 4 clk\n", encoding="utf-8")
+
+        entry = self.status()
+        self.assertEqual(entry["clocking"], "unknown")
+        self.assertEqual(entry["xdc_primary_clocks"], {
+            "count": 2,
+            "files": [
+                {"path": "synth/one.xdc", "count": 1},
+                {"path": "synth/two.XDC", "count": 1},
+            ],
+        })
+        table = self.run_cli("status", ".")
+        self.assertEqual(table.returncode, 0, table.stderr)
+        self.assertIn("\tunknown\t2\t", table.stdout)
+
+    def test_status_distinguishes_missing_xdc_from_no_primary_clock_declarations(self):
+        (self.module / ".fpga-workbench.json").write_text('{"kind":"module"}', encoding="utf-8")
+        self.assertIsNone(self.status()["xdc_primary_clocks"])
+        synth = self.module / "synth"
+        synth.mkdir()
+        (synth / "clock.xdc").write_text("create_generated_clock -name g [get_pins g]\n", encoding="utf-8")
+        self.assertEqual(self.status()["xdc_primary_clocks"], {
+            "count": 0, "files": [{"path": "synth/clock.xdc", "count": 0}],
+        })
 
     def test_status_requires_current_and_complete_core_report(self):
         report = self.project / "report.json"

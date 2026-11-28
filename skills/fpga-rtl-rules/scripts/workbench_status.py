@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from fpga_rtl_format_common import (
 
 MARKER = ".fpga-workbench.json"
 NON_MODULE_DIRS = EXCLUDED | {".agents", ".dsh", ".codex", "spec", "synth", "node_modules", "__pycache__"}
+PRIMARY_CLOCK = re.compile(r"^[ \t]*create_clock(?=[ \t]+\S)", re.MULTILINE)
+TCL_CONTINUATION = re.compile(r"\\\n[ \t]*")
 
 
 def linked(path):
@@ -54,6 +57,25 @@ def evidence(module, directory, document, extensions, latest_rtl):
         result["status"] = ("possibly_stale" if max(p.stat().st_mtime_ns for p in artifacts) < latest_rtl
                             else "evidence_present")
     return result
+
+
+def xdc_primary_clocks(module, root, issues):
+    """Count visible create_clock declarations per file without evaluating Tcl."""
+    synth = module / "synth"
+    if not synth.is_dir() or linked(synth):
+        return None
+    files = []
+    for path in sorted(synth.iterdir()):
+        if path.suffix.lower() != ".xdc" or not path.is_file() or linked(path):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError as error:
+            issues.append({"path": path.relative_to(root).as_posix(), "reason": str(error)})
+            continue
+        commands = TCL_CONTINUATION.sub(" ", text)
+        files.append({"path": path.relative_to(module).as_posix(), "count": len(PRIMARY_CLOCK.findall(commands))})
+    return {"count": sum(item["count"] for item in files), "files": files} if files else None
 
 
 def read_core(root, path, live):
@@ -161,6 +183,7 @@ def collect(root, core_report=None, live=False):
         cdc = module / "synth/report_cdc.tcl"
         result["modules"].append({
             "path": name, "rtl_files": len(rtl), "clocking": clocking,
+            "xdc_primary_clocks": xdc_primary_clocks(module, root, result["issues"]) if clocking == "unknown" else None,
             "cdc_script": cdc.is_file() and not linked(cdc.parent) and not linked(cdc),
             "verification": evidence(module, "verif", "verif.md", {".log", ".rpt", ".ucdb", ".wlf"}, latest),
             "synthesis": evidence(module, "synth", "synth.md", {".log", ".rpt", ".dcp"}, latest),
@@ -176,9 +199,11 @@ def render(result, as_json):
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
     print(f"已扫描 {len(result['modules'])} 个模块：{result['root']}")
-    print("模块\tRTL\t时钟\tCDC 脚本\t验证证据\t综合证据\tcore")
+    print("模块\tRTL\t时钟\tXDC 主时钟声明\tCDC 脚本\t验证证据\t综合证据\tcore")
     for entry in result["modules"]:
+        xdc = entry["xdc_primary_clocks"]
         print(entry["path"], entry["rtl_files"], entry["clocking"],
+              xdc["count"] if xdc is not None else "-",
               "yes" if entry["cdc_script"] else "-", entry["verification"]["status"],
               entry["synthesis"]["status"], entry["core"]["status"], sep="\t")
     for issue in result["issues"]:
