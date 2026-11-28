@@ -1,0 +1,37 @@
+# 通用模块编写与模板
+
+本包的模板是独立编写的完整示例，不依赖任何外部工程。只在新建模块或确实需要骨架时读取模板；局部修改不加载模板。
+
+## 选择当前任务的一个模板
+
+- SystemVerilog：[rtl_register_template.sv](../assets/templates/rtl_register_template.sv)。
+- Verilog-2001：[rtl_register_template.v](../assets/templates/rtl_register_template.v)。
+
+- AXIS 弹性流水：[rtl_axis_datapath_template.sv](../assets/templates/rtl_axis_datapath_template.sv)。
+- FSM 控制：[rtl_fsm_template.sv](../assets/templates/rtl_fsm_template.sv)。
+
+后两份模板先读[接口与行为契约](template-contracts.md)对应小节，不套用未要求的协议或复位方式。
+
+前两份寄存器模板展示同一简单功能：正沿时钟、同步低有效复位、使能控制的数据寄存器。复位时清零；使能时采样；否则保持。它没有 ready/valid 反压协议。这些是示例的明确契约，不能当成所有模块的默认复位或接口。
+
+复制后按任务修改文件名、模块名、参数及接口。模板版权和许可字段明确未指定，使用时必须依据项目事实填写；不能据示例声称某种许可证。时间和版本也随实际记录维护。
+
+## 新模块的最小约定
+
+先确认语言、源清单与包含关系，再确定输入输出、位宽/符号、参数合法域、时钟复位、吞吐延迟和异常行为。保持已有对外契约，不强制改工程目录。
+
+| 内容 | 必须采用的写法 |
+| --- | --- |
+| 文件头尾 | 八字段，86 列框；完整文件首 `resetall`、`timescale 1ns/1ps`、`default_nettype none`，末尾恢复指令 |
+| 十节 | Local Parameters、Types、Registers、Combinational Logic、Sequential Logic、Functions Module、Task Module、Module Instantiation、Assertions、Other；顺序固定，空节 `// None.` |
+| 声明 | 方向第 5 列、类型第 17 列、前置位宽第 25 列、名称第 69 列；字段过长按四空格列位顺延 |
+| 正文 | 简体中文说明真实功能，副标题 `//---- 功能名称 ----`；不写占位逻辑或虚设断言 |
+| 逻辑 | 模块直属逻辑顶格，块体每层 4 空格；一个过程只写一个模块级基信号；时序非阻塞、组合阻塞 |
+| 例化 | 命名参数与端口连接；固定宽度端口的复制常量先具名；方向、展开宽度与符号核对后再连接 |
+| 文件卫生 | UTF-8 无 BOM、LF、无 Tab/行尾空白，128 显示列 |
+
+这些摘要不代替特殊边界。添加实例、状态机、断言、CDC、函数、属性或复杂续行时，在[主题导航](topics.md)读取对应细则；不一次加载所有主题。
+
+模板中的空章节在填入真实对象后删除 `// None.`。若具体设计无需时钟或复位，按规格移除对应端口和过程；若需要有效标志或握手，按事务语义另写，不能在同一过程中附带写第二个模块级信号。
+
+写入新建或修改的 RTL 文件后，已有 Python 3 时默认运行[只读卫生检查器](mechanical-checks.md)。卫生检查覆盖四条规则，结构、语义和固定列位按对应细则核对。缺少 Python 时记录“未运行”。

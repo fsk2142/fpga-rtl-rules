@@ -1,0 +1,199 @@
+# -*- coding: utf-8 -*-
+"""用途：检查 R06 声明列，输出可定位的源码诊断。"""
+
+import re
+from fpga_rtl_format_common import Finding, run
+from fpga_rtl_format_common.layout import is_module_header, read_list, section_groups
+
+
+RULE_ID = "R06"
+TITLE = "声明列"
+CATEGORY = "layout"
+COVERAGE = "partial"
+
+PORT = re.compile(r"^[ \t]*(input|output|inout)\b")
+EXPLICIT_TYPE = re.compile(
+    r"(?:wire|logic|reg|bit|tri(?:0|1)?|wand|wor|uwire|integer|int|byte|shortint|longint|time)\b"
+)
+QUALIFIER = re.compile(r"(?:signed|unsigned|logic|bit)\b")
+PORT_NAME = re.compile(r"[A-Za-z_]\w*(?=[ \t]*(?:[,;=\[]|$))")
+PARAMETER = re.compile(r"^[ \t]*(?:parameter|localparam)\b")
+PARAMETER_NAME = re.compile(r"\b([A-Za-z_]\w*)(?:[ \t]*\[[^\]\r\n]*\])*[ \t]*$")
+ATTRIBUTE = re.compile(r"\(\*.*?\*\)[ \t]*")
+INTERNAL_NAME = re.compile(r"[A-Za-z_]\w*(?=[ \t]*(?:;|=|\[))")
+
+
+def skip_space(line, offset):
+    return offset + len(line[offset:]) - len(line[offset:].lstrip(" \t"))
+
+
+def aligned_column(target, previous_end):
+    """目标列被占用时，留出分隔并顺延到下一个四空格列位。"""
+    return max(target, (previous_end // 4 + 1) * 4)
+
+
+def parameter_field(line, prefix):
+    """找到默认值之前的参数名，跳过嵌套维度里的分隔符。"""
+    depth = 0
+    end = len(line)
+    for i in range(prefix.end(), len(line)):
+        char = line[i]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif depth == 0 and char in "=,;":
+            end = i
+            break
+    name = PARAMETER_NAME.search(line, prefix.end(), end)
+    if not name:
+        return None
+    before = line[:name.start(1)].expandtabs(4).rstrip()
+    indent = len(before) - len(before.lstrip(" "))
+    expected = aligned_column(68, len(before) - indent + 16)
+    return "参数名称", name.start(1), name.end(1), expected
+
+
+def check_fields(line, base, fields):
+    for label, start, end, expected in fields:
+        actual = len(line[:start].expandtabs(4))
+        if actual != expected:
+            yield Finding(base + start, base + end,
+                          f"{label}应从第 {expected + 1} 列开始，实际为第 {actual + 1} 列。")
+
+
+def attributed_fields(line):
+    """定位同一行的属性、显式类型、位宽和信号名之间的分隔。"""
+    offset = skip_space(line, 0)
+    attribute_end = None
+    while match := ATTRIBUTE.match(line, offset):
+        attribute_end = match.start() + len(match[0].rstrip(" \t"))
+        offset = match.end()
+    kind = EXPLICIT_TYPE.match(line, offset)
+    if attribute_end is None or not kind:
+        return []
+    end = kind.end()
+    offset = skip_space(line, end)
+    while qualifier := QUALIFIER.match(line, offset):
+        end = qualifier.end()
+        offset = skip_space(line, end)
+    # 属性之后的第一个关键字：规范列取「下一个四空格列位」。
+    expected = (len(line[:attribute_end].expandtabs(4)) + 3) // 4 * 4
+    fields = [("属性声明的信号类型", attribute_end, kind.start(), kind.end(), expected)]
+    previous_end = expected + len(line[kind.start():end].expandtabs(4))
+    width_start = offset
+    width_end = end
+    while offset < len(line) and line[offset] == "[":
+        closing, _ = read_list(line, offset)
+        if closing is None:
+            return []
+        width_end = closing + 1
+        offset = skip_space(line, width_end)
+    if width_end > end:
+        expected = aligned_column(24, previous_end)
+        fields.append(("属性声明的位宽", end, width_start, width_end, expected))
+        previous_end = expected + len(line[width_start:width_end].expandtabs(4))
+    if name := INTERNAL_NAME.match(line, offset):
+        fields.append(("内部信号名称", width_end, name.start(), name.end(), aligned_column(68, previous_end)))
+    else:
+        return []
+    return on_grid(fields, line)
+
+
+def on_grid(fields, line):
+    """把已经满足「四空格网格 + 逐项靠右」的字段的期望值改成实际列。
+
+    用户口径（2026-11-26）：可综合语句从第 16 列开始，往后用缩进分割关键字。
+    因此带属性的声明只要求：
+
+      * 每个关键字起始列是 4 的倍数；
+      * 后一个关键字严格在前一字段结束之后（至少一个空格）。
+
+    满足这两条时不报；不满足时保留规范列，报出预期与实际。
+    """
+    result = []
+    for label, left, start, end, want in fields:
+        actual = len(line[:start].expandtabs(4))
+        previous = len(line[:left].expandtabs(4))
+        if actual % 4 == 0 and actual > previous:
+            want = actual
+        result.append((label, left, start, end, want))
+    return result
+
+
+def check(source):
+    """按项目专有列检查参数名、端口方向、类型、位宽和名称。"""
+    register_rows = set()
+    for _, stop, boxes in section_groups(source):
+        for (start, name), (end, _) in zip(boxes, [*boxes[1:], (stop, "")]):
+            if name == "Registers":
+                register_rows.update(range(start + 2, end - 1))
+    for row, raw in enumerate(source.code_lines):
+        line = raw.rstrip("\r\n")
+        base = source.starts[row]
+        if prefix := PARAMETER.match(line):
+            if field := parameter_field(line, prefix):
+                yield from check_fields(line, base, [field])
+            else:
+                yield source.uncertain("复杂或跨行参数的名称列需确认。", base + prefix.start())
+            continue
+        direction = PORT.match(line)
+        if not direction or not is_module_header(source, base + direction.start(1)):
+            if fields := attributed_fields(line):
+                if all(not source.lines[row][left:start].strip(" \t") for _,left,start,_,_ in fields):
+                    yield from check_fields(line, base, [(label, start, end, want) for label, _, start, end, want in fields])
+                continue
+            leading = skip_space(line, 0)
+            offset = leading
+            while attribute := ATTRIBUTE.match(line, offset):
+                offset = attribute.end()
+            if (offset > leading or (row in register_rows and leading == 16)) and (kind := EXPLICIT_TYPE.match(line, offset)):
+                end = kind.end()
+                offset = skip_space(line, end)
+                while qualifier := QUALIFIER.match(line, offset):
+                    end = qualifier.end()
+                    offset = skip_space(line, end)
+                while offset < len(line) and line[offset] == "[":
+                    closing, _ = read_list(line, offset)
+                    if closing is None:
+                        break
+                    end = closing + 1
+                    offset = skip_space(line, end)
+                if name := INTERNAL_NAME.match(line, offset):
+                    target = aligned_column(68, len(line[:end].expandtabs(4)))
+                    fields = [("内部信号名称", name.start(), name.end(), target)]
+                    yield from check_fields(line, base, fields)
+            continue
+        fields = [("接口方向", direction.start(1), direction.end(1), 4)]
+        offset = skip_space(line, direction.end())
+        previous_end = 4 + len(direction[1])
+        if kind := EXPLICIT_TYPE.match(line, offset):
+            type_end = kind.end()
+            offset = skip_space(line, kind.end())
+            while qualifier := QUALIFIER.match(line, offset):
+                type_end = qualifier.end()
+                offset = skip_space(line, type_end)
+            fields.append(("信号类型", kind.start(), kind.end(), 16))
+            previous_end = 16 + len(" ".join(line[kind.start():type_end].split()))
+        width_start = offset
+        width_end = offset
+        while offset < len(line) and line[offset] == "[":
+            closing, _ = read_list(line, offset)
+            if closing is None:
+                break
+            width_end = closing + 1
+            offset = skip_space(line, width_end)
+        if width_end > width_start:
+            expected_width = aligned_column(24, previous_end)
+            fields.append(("位宽", width_start, width_start + 1, expected_width))
+            previous_end = expected_width + len(line[width_start:width_end].expandtabs(4))
+        name = PORT_NAME.match(line, offset)
+        if name:
+            fields.append(("信号名称", name.start(), name.end(), aligned_column(68, previous_end)))
+        else:
+            yield source.uncertain("复杂或跨行端口的信号名称列需确认。", base + offset)
+        yield from check_fields(line, base, fields)
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(single=RULE_ID))

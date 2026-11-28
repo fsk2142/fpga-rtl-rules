@@ -1,0 +1,25 @@
+# -*- coding: utf-8 -*-
+"""用途：检查 R09 命名例化连接，输出可定位的源码诊断。"""
+
+import re
+from fpga_rtl_format_common import Finding, run
+from fpga_rtl_format_common.layout import instance_lists
+
+
+RULE_ID = "R09"
+TITLE = "命名例化连接"
+CATEGORY = "construct"
+COVERAGE = "partial"
+
+
+def check(source):
+    """读取共享源码视图并逐条报告。"""
+    for _,_,kind,items in instance_lists(source):
+        for a,b in items:
+            code=source.code[a:b].strip()
+            if code and not re.match(r"\.\s*\w+\s*\(",code):
+                yield Finding(a,b,"发现位置式、简写或通配连接，需核对工程配置。","review",None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(single=RULE_ID))

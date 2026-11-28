@@ -1,0 +1,59 @@
+# -*- coding: utf-8 -*-
+"""用途：检查 V20 声明初始化与层次引用，输出可定位的源码诊断。"""
+
+import re
+from fpga_rtl_format_common import Finding, run
+from fpga_rtl_format_common.layout import SUBLIKE, standalone_comments
+
+
+RULE_ID = "V20"
+TITLE = "声明初始化与层次引用"
+CATEGORY = "construct"
+COVERAGE = "partial"
+
+INITIALIZER = re.compile(r"^[ \t]*(logic|reg|wire|bit)[ \t]+(?:\[[^\r\n\]]+\][ \t]*)?\w+[ \t]*(=)(?!=)")
+HIERARCHY = re.compile(r"\b(?:u|g)_\w+\.\w+")
+EXEMPTION = re.compile(r"//[ \t]*DECL_INIT_EXEMPT\b[ \t]*(?::[ \t]*(.*))?")
+PLACEHOLDER = re.compile(r"(?:todo|tbd|n/?a|无|待补|待确认|同上)[\s.!。！…]*", re.I)
+
+
+def check(source):
+    """检查初值及可能的层次引用，仅对紧邻标记的变量声明应用例外。"""
+    comments = {row: comment for row, comment, _ in standalone_comments(source)}
+    reason = ""
+    marker_line = 0
+    in_group = False
+    for row, code in enumerate(source.code_lines):
+        comment = comments.get(row, "")
+        marker = EXEMPTION.match(comment)
+        if marker:
+            reason = (marker[1] or "").strip()
+            if not any(char.isalnum() for char in reason) or PLACEHOLDER.fullmatch(reason):
+                reason = ""
+            marker_line = row + 1
+            in_group = False
+            continue
+        if reason and not in_group and comment and not comment.startswith("//====") and not SUBLIKE.match(comment):
+            continuation = comment[2:].strip()
+            if continuation:
+                reason += " " + continuation
+            continue
+        initializer = INITIALIZER.match(code)
+        if initializer:
+            start = source.starts[row] + initializer.start(2)
+            if reason and initializer[1] != "wire":
+                yield Finding(start, start + 1,
+                              f"允许保留声明初值。第 {marker_line} 行例外理由：{reason}",
+                              "warning", "general")
+                in_group = True
+            else:
+                reason = ""
+                yield Finding(start, start + 1, "声明中的赋值需核对类型及项目例外。", "review", None)
+        else:
+            reason = ""
+    for match in HIERARCHY.finditer(source.code):
+        yield Finding(*match.span(), "可能的层次路径需核对绑定及项目例外。", "review", None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(run(single=RULE_ID))
