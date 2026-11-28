@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -B ./scripts/post_edit_rtl_hook.py post-edit || python3 -B ./scripts/post_edit_rtl_hook.py post-edit || py -3 -B ./scripts/post_edit_rtl_hook.py post-edit",
+            "command": "\"./scripts/run_rtl_hook.cmd\" post-edit",
             "timeout": 15
           }
         ]
@@ -15,7 +15,7 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python -B ./scripts/post_edit_rtl_hook.py pre-invocation || python3 -B ./scripts/post_edit_rtl_hook.py pre-invocation || py -3 -B ./scripts/post_edit_rtl_hook.py pre-invocation",
+        "command": "\"./scripts/run_rtl_hook.cmd\" pre-invocation",
         "timeout": 15
       }
     ]

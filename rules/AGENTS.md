@@ -2,6 +2,7 @@
 
 本约定适用于有模块标记的 FSK 子系统，或用户明确指定采用本结构的工程。
 
+- 默认面向 AMD/Xilinx 7 系列、UltraScale 和 UltraScale+ FPGA。器件专有原语、约束与综合扩展采用对应 AMD FPGA 工具链，通用 RTL 保持 Verilog 或 SystemVerilog 写法。
 - 子系统根的 `README.md` 管架构、时钟域和目录索引，`HANDOFF.md` 管交付范围、复现、当前基线和未完成项。独立 IP 模块与 `*_top_prj/` 板级参考工程分开。后者按实际需要组织 `bit/`、`doc/`、`prj/`、`sch/`、`sim/`、`src/`、`xdc/`。器件移植或历史工程单独管理编译清单。
 - 含 `.fpga-workbench.json` 且 `kind` 为 `module` 的目录是模块根，保有 `rtl/`、`spec/`、`synth/`、`verif/`。元数据的 `spec` 指向该模块内的规格 Markdown。模块规范与实现变更先对照该文件。
 - 模块五份文档各自记录规格、检查结论、缺陷证据、验证复现和综合结果。触及哪一类证据，就更新对应文档与摘要链接。

@@ -1,0 +1,3 @@
+interface:
+  display_name: "FPGA 子系统交接"
+  short_description: "核对 FPGA 板级参考工程、交付文档与具备实际证据的发布基线"

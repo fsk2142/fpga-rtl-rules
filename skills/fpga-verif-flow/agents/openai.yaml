@@ -1,0 +1,3 @@
+interface:
+  display_name: "FPGA 模块验证"
+  short_description: "维护 QuestaSim 功能与覆盖率测试流程、复现脚本和实际验证记录"

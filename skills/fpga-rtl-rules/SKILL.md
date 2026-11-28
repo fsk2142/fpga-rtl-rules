@@ -31,4 +31,10 @@ description: "用于 FSK 规范下 Verilog/SystemVerilog RTL 编写、修改与�
 
 新建或修改 RTL 文件后，宿主有 Python 3.10 或更新版本时，按[工具说明](references/format-tidy.md)对本次改动文件运行只读 `core` 检查。交付前处理已确认的违规，并记录仍待确认的项目。
 
+```text
+python -B "<skill>/tools/format_tidy/fpga_rtl_format_check/fpga_rtl_format_check_all.py" --profile core --json --root "<project>" "<edited-rtl-file>"
+```
+
+路径使用实际技能目录和工程根。仅提供 `python3` 的环境用 `python3` 执行同一命令。
+
 交付时说明实际修改、适用规则和未确认项，分别描述编写状态与验证证据。此 skill 不安装工具、不启动服务，也不执行仿真、综合、实现或上板。

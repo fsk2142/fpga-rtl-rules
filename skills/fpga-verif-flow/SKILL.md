@@ -1,7 +1,6 @@
 ---
 name: fpga-verif-flow
-description: >-
-  编写、调试或运行 FSK FPGA 模块的 QuestaSim 功能与覆盖率 testbench，维护 run.do、run_all.ps1、verif.md 和检查摘要。
+description: "编写、调试或运行 FSK FPGA 模块的 QuestaSim 功能与覆盖率 testbench，维护 run.do、run_all.ps1、verif.md 和检查摘要。"
 ---
 
 # FPGA 模块验证

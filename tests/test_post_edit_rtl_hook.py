@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -50,12 +51,13 @@ class PostEditHookTest(unittest.TestCase):
             **metadata,
         )
 
-    def run_hook(self, payload, invocation=False):
+    def run_hook(self, payload, invocation=False, env=None):
         command = self.group["PreInvocation"][0] if invocation else self.handler["hooks"][0]
         completed = subprocess.run(
             command["command"],
             shell=True,
             cwd=PLUGIN,
+            env=env,
             input=json.dumps(payload),
             capture_output=True,
             text=True,
@@ -64,6 +66,44 @@ class PostEditHookTest(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return json.loads(completed.stdout), completed.stderr
+
+    def interpreter_env(self, suffix, available=None, broken=None):
+        directory = self.workspace.parent / suffix
+        directory.mkdir()
+        if os.name == "nt":
+            if available:
+                (directory / f"{available}.cmd").write_text(f'@"{sys.executable}" %*\n', encoding="utf-8")
+            if broken:
+                (directory / f"{broken}.cmd").write_text(
+                    "@echo off\nset /p ignored=\necho broken interpreter 1>&2\nexit /b 1\n", encoding="utf-8")
+        else:
+            if available:
+                (directory / available).symlink_to(sys.executable)
+            if broken:
+                stub = directory / broken
+                stub.write_text("#!/bin/sh\nIFS= read -r ignored\nprintf 'broken interpreter\\n' >&2\nexit 1\n",
+                                encoding="utf-8")
+                stub.chmod(0o755)
+        return {**os.environ, "PATH": str(directory)}
+
+    def assert_feedback_through(self, env):
+        source = self.write("module_a/rtl/bad.v")
+        self.assertEqual(self.run_hook(self.event(source), env=env), ({}, ""))
+        payload, stderr = self.run_hook(self.invocation(), invocation=True, env=env)
+        message = payload["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("module_a/rtl/bad.v", message)
+        self.assertEqual(stderr, "")
+
+    def test_python3_only_accepts_the_full_hook_payload(self):
+        self.assert_feedback_through(self.interpreter_env("python3-only", available="python3"))
+
+    def test_bad_preferred_interpreter_cannot_consume_payload_or_leak_stderr(self):
+        preferred, fallback = ("python", "python3") if os.name == "nt" else ("python3", "python")
+        self.assert_feedback_through(self.interpreter_env("bad-first", available=fallback, broken=preferred))
+
+    def test_no_interpreter_returns_an_empty_response(self):
+        source = self.write("module_a/rtl/bad.v")
+        self.assertEqual(self.run_hook(self.event(source), env=self.interpreter_env("no-python")), ({}, ""))
 
     def test_documented_edit_tools_and_timeout(self):
         for name in ("write_to_file", "replace_file_content", "multi_replace_file_content"):
