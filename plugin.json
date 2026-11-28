@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "fsk-fpga-workbench",
+  "displayName": "FSK FPGA Workbench",
+  "version": "0.1.0",
+  "description": "面向 FSK FPGA 子系统的 RTL 规则、模块骨架、QuestaSim 验证、Vivado 综合和交接工具。",
+  "repository": "https://github.com/fsk2142/fsk-fpga-workbench",
+  "author": { "name": "FSK" },
+  "license": "MIT",
+  "suggestedPrompts": [
+    "在当前 FPGA 子系统中新建一个模块骨架",
+    "按 FSK 规则检查我改动的 RTL",
+    "按现有模块流程复核仿真或综合证据"
+  ]
+}

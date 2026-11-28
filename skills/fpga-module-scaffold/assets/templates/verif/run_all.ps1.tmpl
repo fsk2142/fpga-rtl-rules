@@ -1,0 +1,54 @@
+param(
+    [ValidateSet('tb_@@MODULE@@', 'tb_@@MODULE@@_cov')]
+    [string] $Only,
+    [string] $Vsim = 'vsim'
+)
+
+$ErrorActionPreference = 'Stop'
+$simulator = (Get-Command -Name $Vsim -CommandType Application -ErrorAction Stop).Source
+$benches = @('tb_@@MODULE@@', 'tb_@@MODULE@@_cov')
+if ($Only) {
+    $benches = @($Only)
+}
+
+$previousTop = $env:RUN_ONE_TOP
+$previousDir = $env:FSK_FPGA_VERIF_DIR
+$previousBuild = $env:FSK_FPGA_VERIF_BUILD
+$tempRoot = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
+$scratch = Join-Path $tempRoot ("fpga-scaffold-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $scratch | Out-Null
+$failed = $false
+try {
+    $env:FSK_FPGA_VERIF_DIR = $PSScriptRoot
+    foreach ($bench in $benches) {
+        $env:RUN_ONE_TOP = $bench
+        $env:FSK_FPGA_VERIF_BUILD = Join-Path $scratch $bench
+        New-Item -ItemType Directory -Path $env:FSK_FPGA_VERIF_BUILD | Out-Null
+        $transcript = Join-Path $scratch "$bench.log"
+        $waveform = Join-Path $scratch "$bench.wlf"
+        & $simulator -c -l $transcript -wlf $waveform -do 'do [file join $::env(FSK_FPGA_VERIF_DIR) run.do]'
+        $status = $LASTEXITCODE
+        if (Test-Path -LiteralPath $transcript -PathType Leaf) {
+            Copy-Item -LiteralPath $transcript -Destination (Join-Path $PSScriptRoot "$bench.log") -Force
+        }
+        if ($status -ne 0) {
+            $failed = $true
+            Write-Warning "$bench failed with exit code $status"
+        }
+        elseif ($bench -eq 'tb_@@MODULE@@_cov') {
+            foreach ($report in @('coverage.ucdb', 'coverage.rpt')) {
+                Copy-Item -LiteralPath (Join-Path $env:FSK_FPGA_VERIF_BUILD $report) -Destination (Join-Path $PSScriptRoot $report) -Force
+            }
+        }
+    }
+}
+finally {
+    $env:RUN_ONE_TOP = $previousTop
+    $env:FSK_FPGA_VERIF_DIR = $previousDir
+    $env:FSK_FPGA_VERIF_BUILD = $previousBuild
+    $cleanup = Get-Item -LiteralPath $scratch
+    if ($cleanup.Parent.FullName -eq $tempRoot -and $cleanup.Name -like 'fpga-scaffold-*') {
+        Remove-Item -LiteralPath $cleanup.FullName -Recurse -Force
+    }
+}
+exit [int]$failed

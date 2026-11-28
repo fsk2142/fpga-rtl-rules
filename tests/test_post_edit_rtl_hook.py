@@ -1,0 +1,185 @@
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+import uuid
+
+
+PLUGIN = Path(__file__).resolve().parents[1]
+OWNER = b"// Author : FSK\n"
+SERIOUS = OWNER + b"module bad;  \nendmodule\n"
+
+
+class PostEditHookTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        scratch = Path(temporary.name).resolve()
+        self.workspace = scratch / "mounted workspace"
+        self.workspace.mkdir()
+        self.conversation = str(uuid.uuid4())
+        self.artifacts = scratch / "brain" / self.conversation
+        self.artifacts.mkdir(parents=True)
+        self.transcript = self.artifacts / ".system_generated/logs/transcript.jsonl"
+        self.config = json.loads((PLUGIN / "hooks.json").read_text(encoding="utf-8"))
+        self.group = self.config["fsk-rtl-post-edit"]
+        self.handler = self.group["PostToolUse"][0]
+
+    def write(self, relative_path, contents=SERIOUS):
+        path = self.workspace / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+        return path
+
+    def invocation(self, **metadata):
+        return {
+            "conversationId": self.conversation,
+            "workspacePaths": [str(self.workspace)],
+            "artifactDirectoryPath": str(self.artifacts),
+            "transcriptPath": str(self.transcript),
+            **metadata,
+        }
+
+    def event(self, path, tool="write_to_file", **metadata):
+        return self.invocation(
+            stepIdx=2,
+            toolCall={"name": tool, "args": {"TargetFile": str(path)}},
+            **metadata,
+        )
+
+    def run_hook(self, payload, invocation=False):
+        command = self.group["PreInvocation"][0] if invocation else self.handler["hooks"][0]
+        completed = subprocess.run(
+            command["command"],
+            shell=True,
+            cwd=PLUGIN,
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return json.loads(completed.stdout), completed.stderr
+
+    def test_documented_edit_tools_and_timeout(self):
+        for name in ("write_to_file", "replace_file_content", "multi_replace_file_content"):
+            self.assertIsNotNone(re.fullmatch(self.handler["matcher"], name))
+        for name in ("apply_patch", "run_command", "view_file", "mcp_write_to_file"):
+            self.assertIsNone(re.fullmatch(self.handler["matcher"], name))
+        self.assertEqual(self.handler["hooks"][0]["timeout"], 15)
+
+    def test_serious_diagnostics_include_workspace_relative_file_and_line(self):
+        path = self.write("mod x/rtl/bad.v")
+        before = list(self.workspace.rglob("*"))
+        payload = self.event(path, "multi_replace_file_content", error="")
+        self.assertEqual(self.run_hook(payload), ({}, ""))
+        self.assertEqual(self.run_hook({**payload, "stepIdx": 3}), ({}, ""))
+        self.assertEqual(
+            self.run_hook(self.invocation(conversationId=str(uuid.uuid4())), invocation=True),
+            ({}, ""),
+        )
+        feedback, stderr = self.run_hook(self.invocation(), invocation=True)
+        message = feedback["injectSteps"][0]["systemMessage"]["systemMessage"]
+        problems = json.loads(message.split("\n", 1)[1])["diagnostics"]
+        self.assertTrue(any(
+            item["path"] == "mod x/rtl/bad.v" and item["line"] == 2 and item["reason"]
+            for item in problems
+        ), problems)
+        self.assertEqual(len(problems), len({json.dumps(item, sort_keys=True) for item in problems}))
+        self.assertEqual(stderr, "")
+        self.assertEqual(self.run_hook(self.invocation(), invocation=True), ({}, ""))
+        self.assertEqual(path.read_bytes(), SERIOUS)
+        self.assertEqual(list(self.workspace.rglob("*")), before)
+
+    def test_clean_and_excluded_edits_are_silent(self):
+        # The bundled template conforms to the core profile.
+        clean_template = PLUGIN / "skills/fpga-rtl-rules/assets/templates/rtl_register_template.sv"
+        good = self.write("mod/rtl/rtl_register_template.sv", clean_template.read_bytes())
+        path = self.write("mod/rtl/bad.sv")
+        outside = self.workspace.parent / "outside/rtl/bad.sv"
+        outside.parent.mkdir(parents=True)
+        outside.write_bytes(SERIOUS)
+        events = [
+            self.event("mod/rtl/rtl_register_template.sv", "replace_file_content"),
+            self.event(good),
+            self.event(path, error="tool edit failed"),
+            self.event(path, "run_command"),
+            self.event(path, workspacePaths=[]),
+            self.event(path, workspacePaths=["."]),
+            self.event(outside),
+            self.event("mod/rtl/../../../outside/rtl/bad.sv"),
+            self.event(self.write("mod/rtl/unowned.sv", b"module demo;\n" + SERIOUS)),
+            self.event(self.write("mod/rtl/duplicate.sv", OWNER + SERIOUS)),
+            self.event(self.write("mod/spec/bad.sv")),
+            self.event(self.write("mod/rtl/bad.svh")),
+            self.event(self.write("mod/rtl/vendor/bad.sv")),
+            self.event(self.write("generated/rtl/bad.sv")),
+            self.event(self.write("ip/rtl/bad.sv")),
+            self.event(self.write("mod/rtl/tb_bad.sv")),
+            self.event(self.write("mod/rtl/bad_probe.sv")),
+            self.event(self.write("demo_top_prj/rtl/bad.sv")),
+        ]
+        artifact = self.event(path)
+        artifact["toolCall"]["args"]["IsArtifact"] = True
+        events.append(artifact)
+        for event in events:
+            with self.subTest(event=event):
+                self.assertEqual(self.run_hook(event), ({}, ""))
+        self.assertEqual(list(self.artifacts.iterdir()), [])
+
+    def test_report_falls_back_to_stderr_without_scoped_artifact_directory(self):
+        path = self.write("mod/rtl/bad.sv")
+        for metadata in (
+            {"artifactDirectoryPath": ""},
+            {"conversationId": "../outside"},
+            {"artifactDirectoryPath": str(self.artifacts.parent / "missing" / ".." / self.conversation)},
+            {"transcriptPath": str(self.workspace / "transcript.jsonl")},
+            {"artifactDirectoryPath": str(self.write(f"{self.conversation}/marker").parent),
+             "transcriptPath": ""},
+        ):
+            with self.subTest(metadata=metadata):
+                output, stderr = self.run_hook(self.event(path, **metadata))
+                self.assertEqual(output, {})
+                self.assertTrue(json.loads(stderr)["diagnostics"])
+        self.assertEqual(list(self.artifacts.iterdir()), [])
+        self.assertEqual(len(list((self.workspace / self.conversation).iterdir())), 1)
+
+    def link_directory(self, linked, target):
+        if os.name == "nt":
+            completed = subprocess.run(
+                ["cmd", "/d", "/c", "mklink", "/j", str(linked), str(target)],
+                capture_output=True,
+                timeout=5,
+            )
+            if completed.returncode:
+                self.skipTest("Windows directory junctions are unavailable")
+            self.addCleanup(linked.rmdir)
+        else:
+            linked.symlink_to(target, target_is_directory=True)
+
+    def test_link_to_unmounted_directory_is_ignored(self):
+        outside = self.workspace.parent / "outside/rtl"
+        outside.mkdir(parents=True)
+        (outside / "bad.sv").write_bytes(SERIOUS)
+        linked = self.workspace / "rtl"
+        self.link_directory(linked, outside)
+        self.assertEqual(self.run_hook(self.event(linked / "bad.sv")), ({}, ""))
+
+    def test_spool_link_cannot_write_into_workspace(self):
+        source = self.write("mod/rtl/bad.sv")
+        linked = self.artifacts / ".fsk-fpga-workbench-rtl"
+        self.link_directory(linked, self.workspace)
+        before = list(self.workspace.rglob("*"))
+        output, stderr = self.run_hook(self.event(source))
+        self.assertEqual(output, {})
+        self.assertTrue(json.loads(stderr)["diagnostics"])
+        self.assertEqual(self.run_hook(self.invocation(), invocation=True), ({}, ""))
+        self.assertEqual(list(self.workspace.rglob("*")), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

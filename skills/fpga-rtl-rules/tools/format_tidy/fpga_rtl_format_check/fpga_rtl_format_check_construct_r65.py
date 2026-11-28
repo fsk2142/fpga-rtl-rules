@@ -4,7 +4,7 @@
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 
 import fpga_rtl_format_common as common
@@ -21,6 +21,7 @@ GUARD = re.compile(r"^[ \t]*(?P<name>\w+(?:_needs_|_supports_only_|_requires_pro
 MODULE = re.compile(r"(?<![\w$])(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\\\S+|[\w$]+|`\w+)")
 INCLUDE = re.compile(r"\s*`include\b(?:[ \t]+\"([^\"\r\n]+)\")?")
 BASE = str(Path(__file__).resolve().parents[2])
+MARKER = ".fpga-workbench.json"
 
 
 def base_dir(root=None):
@@ -47,7 +48,71 @@ def definition_paths(root, modules, dependency_paths):
     return files, [str(error) for error in errors]
 
 
-def registration_paths(root, modules, owners):
+def scoped_path(path, module):
+    try:
+        resolved = path.resolve()
+    except RuntimeError as error:
+        raise ValueError(f"无法解析 {path}：{error}") from error
+    if not resolved.is_relative_to(module.resolve()):
+        raise ValueError(f"{path} 位于所属模块目录之外")
+    return resolved
+
+
+def module_document(module, value):
+    if isinstance(value, str):
+        relative = Path(value.replace("\\", "/"))
+        if not PureWindowsPath(value).anchor and relative.suffix.lower() == ".md":
+            return scoped_path(module / relative, module)
+    raise ValueError(f"{value!r} 必须是 {module} 内的相对 Markdown 路径")
+
+
+def registration_owner(root, modules, directory):
+    """从 RTL 所在目录向上寻找，遇到清单模块或工程根即停止。"""
+    if directory is None or not directory.is_relative_to(root):
+        return None, None
+    if modules:
+        owners = [module for module in modules if directory.is_relative_to(module / "rtl")]
+        if len(owners) != 1:
+            return None, None
+        boundary = fallback = owners[0]
+    else:
+        boundary = root
+        fallback = root if directory == root else None
+    for folder in (directory, *directory.parents):
+        if not folder.is_relative_to(boundary):
+            break
+        marker = folder / MARKER
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            return fallback, marker
+        if fallback is None and folder.name.lower() == "rtl" and folder != boundary:
+            fallback = folder.parent
+    return fallback, None
+
+
+def registration_paths(root, modules, module, marker):
+    files = set()
+    if marker is not None:
+        try:
+            data = json.loads(scoped_path(marker, marker.parent).read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict) or data.get("kind") not in ("module", "project"):
+                raise ValueError("kind 必须为 module 或 project")
+            if data["kind"] == "module":
+                module = marker.parent
+                spec = module_document(module, data.get("spec"))
+                if not spec.is_file():
+                    raise ValueError(f"spec 指定的 Markdown 文件不可读取：{spec}")
+                files.add(spec)
+            elif module == marker.parent and module not in modules:
+                module = None
+        except (OSError, ValueError) as error:
+            raise ValueError(f"{marker}：{error}") from error
+    if module is None:
+        raise ValueError(f"无法通过模块清单、{MARKER} 或 rtl 目录确定所属模块")
+
     try:
         manifest = (root / "format_tidy/design_modules.json").read_text(encoding="utf-8-sig")
     except FileNotFoundError:
@@ -56,51 +121,31 @@ def registration_paths(root, modules, owners):
         configured = json.loads(manifest).get("guard_documents", {})
         if not isinstance(configured, dict):
             raise ValueError("guard_documents 必须按清单模块路径组织")
-    files = set()
     for name, paths in configured.items():
-        module = root / name
-        if Path(name).anchor or module not in modules or not isinstance(paths, list):
+        registered = root / name
+        if Path(name).anchor or registered not in modules or not isinstance(paths, list):
             raise ValueError(f"guard_documents 的 {name!r} 必须是已登记模块下的 Markdown 路径列表")
         for value in paths:
-            if not isinstance(value, str):
-                raise ValueError(f"guard_documents 的 {name!r} 包含非字符串路径")
-            relative = Path(value)
-            path = module / relative
-            if (relative.anchor or relative.suffix.lower() != ".md"
-                    or not path.resolve().is_relative_to(module.resolve())):
-                raise ValueError(f"guard_documents 的 {value!r} 必须指向 {name!r} 内的 Markdown 文件")
-            if module in owners:
+            try:
+                path = module_document(registered, value)
+            except ValueError as error:
+                raise ValueError(f"guard_documents 的 {name!r}：{error}") from error
+            if registered == module:
                 files.add(path)
-    for module in owners:
-        try:
-            files.update(path for path in (module / "spec").iterdir() if path.suffix.lower() == ".md")
-        except FileNotFoundError:
-            pass
-        coverage = module / "verif/coverage.md"
-        try:
-            coverage.stat()
-        except FileNotFoundError:
-            pass
-        else:
-            files.add(coverage)
+
+    try:
+        files.update(scoped_path(path, module) for path in scoped_path(module / "spec", module).iterdir()
+                     if path.suffix.lower() == ".md")
+    except FileNotFoundError:
+        pass
+    coverage = scoped_path(module / "verif/coverage.md", module)
+    try:
+        coverage.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        files.add(coverage)
     return sorted(files)
-
-
-def registration_owner(root, modules, source_path):
-    if source_path is None:
-        return None
-    if modules:
-        owners = [module for module in modules if source_path.is_relative_to(module / "rtl")]
-        return owners[0] if len(owners) == 1 else None
-    if source_path.is_relative_to(root):
-        for folder in source_path.parents:
-            if not folder.is_relative_to(root):
-                break
-            if folder.name.lower() == "rtl":
-                return folder.parent
-        if source_path.parent == root:
-            return root
-    return None
 
 
 def cache_signature(root=None, dependency_paths=()):
@@ -111,12 +156,19 @@ def cache_signature(root=None, dependency_paths=()):
         files, errors = definition_paths(root, modules, dependency_paths)
         paths = {root / "format_tidy/design_modules.json", *files}
         records = [("rtl", error) for error in sorted(errors)]
-        try:
-            owners = set(modules) if modules else {
-                owner for path in dependency_paths if (owner := registration_owner(root, modules, path)) is not None}
-            paths.update(registration_paths(root, modules, owners))
-        except (OSError, ValueError, TypeError) as error:
-            records.append(("guard_documents", str(error)))
+        registrations = set()
+        for directory in sorted({path.parent for path in dependency_paths}):
+            try:
+                registrations.add(registration_owner(root, modules, directory))
+            except OSError as error:
+                records.append(("guard_documents", str(error)))
+        for module, marker in sorted(registrations, key=str):
+            try:
+                if marker is not None:
+                    paths.add(scoped_path(marker, marker.parent))
+                paths.update(registration_paths(root, modules, module, marker))
+            except (OSError, ValueError, TypeError) as error:
+                records.append(("guard_documents", str(error)))
         for path in sorted(paths):
             try:
                 records.append((str(path), hashlib.sha256(path.read_bytes()).hexdigest()))
@@ -304,16 +356,14 @@ def check(source):
 
     root = base_dir(source.project_root)
     modules, definitions, errors = guard_definitions(source)
-    owner = registration_owner(root, modules, source.path)
     documents = []
-    if owner is not None:
-        try:
-            for path in registration_paths(root, modules, {owner}):
-                if not path.resolve().is_relative_to(owner.resolve()):
-                    raise ValueError(f"登记文档 {path} 位于所属模块目录之外")
-                documents.append(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, TypeError, KeyError) as error:
-            errors.append(str(error))
+    try:
+        directory = source.path.parent if source.path is not None else None
+        module, marker = registration_owner(root, modules, directory)
+        for path in registration_paths(root, modules, module, marker):
+            documents.append(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        errors.insert(0, str(error))
 
     for guard in guards:
         name = guard["name"]
@@ -333,14 +383,11 @@ def check(source):
         if errors:
             yield Finding(*guard.span("name"), f"{name} 的定义/登记范围读取未完成：{errors[0]}", "unresolved", None)
             continue
-        if modules and owner is None:
-            yield Finding(*guard.span("name"), f"{name} 的清单所属模块无法唯一确定。", "unresolved", None)
-            continue
         identifier = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
         registered = any(identifier.search(text) for text in documents)
         if not registered:
-            yield Finding(*guard.span("name"), f"{name} 没有在 spec/*.md、verif/coverage.md 或 guard_documents "
-                          "指定的所属模块文档里确认登记。", "review", None)
+            yield Finding(*guard.span("name"), f"{name} 没有在所属模块的标记 spec、spec/*.md、verif/coverage.md "
+                          "或 guard_documents 指定的文档里确认登记。", "review", None)
 
 
 if __name__ == "__main__":

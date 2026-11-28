@@ -17,6 +17,7 @@ EXPLICIT_TYPE = re.compile(
     r"(?:wire|logic|reg|bit|tri(?:0|1)?|wand|wor|uwire|integer|int|byte|shortint|longint|time)\b"
 )
 QUALIFIER = re.compile(r"(?:signed|unsigned|logic|bit)\b")
+VARIABLE_KIND = re.compile(r"var\b")
 PORT_NAME = re.compile(r"[A-Za-z_]\w*(?=[ \t]*(?:[,;=\[]|$))")
 PARAMETER = re.compile(r"^[ \t]*(?:parameter|localparam)\b")
 TYPE_PARAMETER = re.compile(r"[ \t]+(type)\b")
@@ -182,13 +183,14 @@ def check(source):
         fields = [("接口方向", direction.start(1), direction.end(1), 4)]
         offset = skip_space(line, direction.end())
         previous_end = 4 + len(direction[1])
-        if kind := EXPLICIT_TYPE.match(line, offset):
+        variable = VARIABLE_KIND.match(line, offset) if source.sv else None
+        if kind := variable or EXPLICIT_TYPE.match(line, offset):
             type_end = kind.end()
             offset = skip_space(line, kind.end())
             while qualifier := QUALIFIER.match(line, offset):
                 type_end = qualifier.end()
                 offset = skip_space(line, type_end)
-            if source.sv and kind[0] == "wire" and (user_type := USER_NET_TYPE.match(line, offset)):
+            if source.sv and kind[0] in {"wire", "var"} and (user_type := USER_NET_TYPE.match(line, offset)):
                 type_end = user_type.end(1)
                 offset = user_type.end()
             fields.append(("信号类型", kind.start(), kind.end(), 16))

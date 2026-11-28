@@ -1,0 +1,23 @@
+{
+  "fsk-rtl-post-edit": {
+    "PostToolUse": [
+      {
+        "matcher": "^(write_to_file|replace_file_content|multi_replace_file_content)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B ./scripts/post_edit_rtl_hook.py post-edit || python3 -B ./scripts/post_edit_rtl_hook.py post-edit || py -3 -B ./scripts/post_edit_rtl_hook.py post-edit",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -B ./scripts/post_edit_rtl_hook.py pre-invocation || python3 -B ./scripts/post_edit_rtl_hook.py pre-invocation || py -3 -B ./scripts/post_edit_rtl_hook.py pre-invocation",
+        "timeout": 15
+      }
+    ]
+  }
+}

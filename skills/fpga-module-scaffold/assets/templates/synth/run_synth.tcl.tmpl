@@ -1,0 +1,39 @@
+# Vivado batch, out-of-context synthesis.
+set synth_dir [file dirname [file normalize [info script]]]
+set module_dir [file dirname $synth_dir]
+set top @@MODULE@@
+set part {@@PART@@}
+set clock_ports {@@CLOCKS@@}
+
+if {[llength $argv] > 1} {
+    puts stderr "Usage: vivado -mode batch -source synth/run_synth.tcl -tclargs PART"
+    exit 2
+}
+if {[llength $argv] == 1} {
+    set part [lindex $argv 0]
+}
+if {$part eq ""} {
+    puts stderr "Target part required. Pass the actual Vivado part with -tclargs PART."
+    exit 2
+}
+if {[catch {
+    # Add new HDL in dependency order as the module evolves.
+    set sources [list [file join $module_dir rtl "$top.sv"]]
+    foreach source_file $sources {
+        read_verilog -sv $source_file
+    }
+    read_xdc [file join $synth_dir "$top.xdc"]
+    synth_design -mode out_of_context -part $part -top $top
+    foreach clock_port $clock_ports {
+        if {[llength [get_clocks -quiet $clock_port]] != 1} {
+            error "Expected one constrained clock named $clock_port"
+        }
+    }
+    report_utilization -file [file join $synth_dir utilization.rpt]
+    report_timing_summary -file [file join $synth_dir timing_summary.rpt]
+    write_checkpoint -force [file join $synth_dir "$top.dcp"]
+} message]} {
+    puts stderr "OOC synthesis failed: $message"
+    exit 1
+}
+exit 0

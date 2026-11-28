@@ -1,0 +1,57 @@
+# run_all.ps1 supplies an absolute path and sets RUN_ONE_TOP for each bench.
+onerror {quit -f -code 1}
+if {[info exists ::env(FSK_FPGA_VERIF_DIR)]} {
+    set verif_dir [file join $::env(FSK_FPGA_VERIF_DIR)]
+} else {
+    set verif_dir [pwd]
+}
+set top tb_@@MODULE@@
+set coverage_top tb_@@MODULE@@_cov
+if {[info exists ::env(RUN_ONE_TOP)] && $::env(RUN_ONE_TOP) ne ""} {
+    set top $::env(RUN_ONE_TOP)
+}
+if {$top ni [list tb_@@MODULE@@ $coverage_top]} {
+    puts stderr "Unknown scaffold testbench: $top"
+    quit -f -code 2
+}
+set test_source [file join $verif_dir "$top.sv"]
+if {![file isfile $test_source]} {
+    puts stderr "Run run.do from its verif directory"
+    quit -f -code 2
+}
+
+# Fresh library and mapping per execution.
+if {[info exists ::env(FSK_FPGA_VERIF_BUILD)]} {
+    set build_dir [file join $::env(FSK_FPGA_VERIF_BUILD)]
+    set report_dir $build_dir
+} else {
+    set build_dir [file join $verif_dir .fpga_verif "[pid]-[format %x [clock seconds]]"]
+    set report_dir $verif_dir
+    file mkdir $build_dir
+}
+set ini [file join $build_dir modelsim.ini]
+set library [file join $build_dir work]
+vlib $library
+set ini_channel [open $ini w]
+puts $ini_channel {[Library]}
+puts $ini_channel "work = $library"
+puts $ini_channel "others = [file join [file dirname $::env(MODEL_TECH)] modelsim.ini]"
+close $ini_channel
+# Extend the RTL list in dependency order as the module evolves.
+set sources [list [file join [file dirname $verif_dir] rtl @@MODULE@@.sv] $test_source]
+vlog -modelsimini $ini -sv "+incdir+$verif_dir" {*}$sources
+set sim_options [list -modelsimini $ini -onfinish stop -voptargs=+acc -t 1fs]
+if {$top eq $coverage_top} {
+    lappend sim_options -coverage
+}
+vsim {*}$sim_options "work.$top"
+run -all
+if {[examine -radix unsigned "/$top/test_passed"] ne "1"} {
+    puts stderr "Testbench did not complete its checks: $top"
+    quit -f -code 1
+}
+if {$top eq $coverage_top} {
+    coverage save [file join $report_dir coverage.ucdb]
+    coverage report -cvg -details -file [file join $report_dir coverage.rpt]
+}
+quit -f -code 0

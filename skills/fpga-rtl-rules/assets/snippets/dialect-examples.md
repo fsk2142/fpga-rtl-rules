@@ -83,7 +83,7 @@ sample_rx u_sample_rx (
 
 ## 包导入与类型参数
 
-先编译声明了 `sample_t` 的 `sample_pkg`，再使用模块头导入。这里的默认类型仍可按该模块的参数契约覆盖。
+先编译声明了 `sample_t` 的 `sample_pkg`，再使用模块头导入。此处用 `var T` 显式声明变量端口，使端口种类独立于默认 net 类型。默认类型可按模块契约覆盖，例如使用二态的 `bit` 或四态的 `int`。
 
 ```systemverilog
 module sample_pipe
@@ -95,8 +95,8 @@ module sample_pipe
     ) (
 //---- 采样数据 ----
 // 本例将输入采样直接传递到输出。
-    input       wire T                                              i_sample,
-    output      wire T                                              o_sample
+    input       var T                                               i_sample,
+    output      var T                                               o_sample
     );
 
 //---- 采样直通 ----
@@ -107,7 +107,7 @@ endmodule
 
 ## 枚举、压缩结构与赋值模式
 
-类型放 Types，变量放 Registers。单行模式可写 `'{addr: i_addr, len: i_len}`，下例也示范超过行宽时可用的多行布局。
+类型放 Types，变量放 Registers。单行模式可写 `'{addr: i_addr, len: i_len}`。多行模式的字段名后至少留一个空格，同层冒号对齐。
 
 ```systemverilog
 //---- 显式状态编码 ----
@@ -134,8 +134,8 @@ always_ff @( posedge i_clk ) begin
         header_d <= '{default: '0};
     end else begin
         header_d <= '{
-            addr: i_addr,
-            len : i_len
+            addr : i_addr,
+            len  : i_len
         };
     end
 end

@@ -17,7 +17,9 @@ RTL 编写以本 skill 的规则为依据。`tools/format_tidy/` 提供核心检
 
 传入工程根目录和待处理的 RTL 文件。若工程存在 `format_tidy/design_modules.json`，使用模块登记与端口前缀。没有清单时，显式 `--root` 支持只读查找工程内的依赖 RTL。报告和整理仍以指定文件及 RTL 范围、FSK 作者门槛为准。以下示例从 skill 根目录运行，在其他工作目录中使用工具的绝对路径。
 
-R65 默认在所属模块的 `spec/*.md` 和 `verif/coverage.md` 内查登记。可在清单的 `guard_documents` 中增补，键为 `compile_order` 中的模块路径，值为该模块目录下的相对 Markdown 路径列表。无清单时，显式工程根允许扫描已知依赖与可确认的所属模块。仅缺登记时返回 `review`，宏、读取或归属范围未确认时仍按证据报告。
+R65 从 RTL 所在目录向上寻找最近的 `.fpga-workbench.json`，范围截至清单中所属模块的根目录或 `--root`。这样 `rtl/xilinx7` 下的 RTL 也能使用模块根目录的标记。标记示例为 `{"kind": "module", "spec": "spec/spec.md"}`。`spec` 须指向标记所在模块内可读取的相对 Markdown 路径。`kind: project` 标记结束向上查找，其 spec 仅适用于工程层面的任务。
+
+R65 同时检查该模块的 `spec/*.md`、`verif/coverage.md`，以及清单的 `guard_documents` 增补路径。`guard_documents` 的键为 `compile_order` 中的模块路径，值为该模块目录下的相对 Markdown 路径列表。无模块标记时，继续使用清单或常规 `<模块>/rtl` 布局。缺登记时返回 `review`。标记无效、指定 spec 无法读取、归属不明或宏和 include 影响检查范围时返回 `unresolved`。R65 只读取标记和文档，标记或文档内容变化会使缓存失效。
 
 ```text
 python -X utf8 -B "tools/format_tidy/fpga_rtl_format_check/fpga_rtl_format_check_all.py" --profile core --json --root "<project>" "<rtl-file>"

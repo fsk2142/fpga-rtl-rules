@@ -1,0 +1,40 @@
+    localparam int DATA_W = 32;
+    bit test_passed = 0;
+
+@@TB_SIGNALS@@
+
+    @@MODULE@@ #(.DATA_W(DATA_W)) dut (
+@@TB_CONNECTIONS@@
+    );
+
+`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+    covergroup domain_coverage with function sample(int phase);
+        option.per_instance = 1;
+        phase_cp: coverpoint phase {
+            bins reset_cycle = {0};
+            bins capture_cycle = {1};
+            bins hold_cycle = {2};
+        }
+    endgroup
+
+@@TB_COV_DECLARATIONS@@
+`endif
+
+@@TB_TASKS@@
+
+    initial begin
+        fork
+@@TB_FORK@@
+        join
+`ifdef FSK_FPGA_SCAFFOLD_COVERAGE
+@@TB_COV_CHECKS@@
+`endif
+        test_passed = 1;
+        $display("Scaffold reset, capture and hold cases completed");
+        $finish;
+    end
+
+    initial begin
+        #@@TB_TIMEOUT@@;
+        $fatal(1, "Scaffold testbench timed out");
+    end
