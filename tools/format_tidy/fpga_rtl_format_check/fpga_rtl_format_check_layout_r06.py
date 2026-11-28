@@ -12,12 +12,15 @@ CATEGORY = "layout"
 COVERAGE = "partial"
 
 PORT = re.compile(r"^[ \t]*(input|output|inout)\b")
+INTERFACE_PORT = re.compile(r"^[ \t]*([A-Za-z_][\w$]*\.[A-Za-z_][\w$]*)[ \t]+")
 EXPLICIT_TYPE = re.compile(
     r"(?:wire|logic|reg|bit|tri(?:0|1)?|wand|wor|uwire|integer|int|byte|shortint|longint|time)\b"
 )
 QUALIFIER = re.compile(r"(?:signed|unsigned|logic|bit)\b")
 PORT_NAME = re.compile(r"[A-Za-z_]\w*(?=[ \t]*(?:[,;=\[]|$))")
 PARAMETER = re.compile(r"^[ \t]*(?:parameter|localparam)\b")
+TYPE_PARAMETER = re.compile(r"[ \t]+(type)\b")
+USER_NET_TYPE = re.compile(r"([A-Za-z_]\w*(?:::[A-Za-z_]\w*)?)[ \t]+(?=[A-Za-z_])")
 PARAMETER_NAME = re.compile(r"\b([A-Za-z_]\w*)(?:[ \t]*\[[^\]\r\n]*\])*[ \t]*$")
 ATTRIBUTE = re.compile(r"\(\*.*?\*\)[ \t]*")
 INTERNAL_NAME = re.compile(r"[A-Za-z_]\w*(?=[ \t]*(?:;|=|\[))")
@@ -126,19 +129,31 @@ def check(source):
     register_rows = set()
     for _, stop, boxes in section_groups(source):
         for (start, name), (end, _) in zip(boxes, [*boxes[1:], (stop, "")]):
-            if name == "Registers":
+            if name in {"Registers", "Signals"}:
                 register_rows.update(range(start + 2, end - 1))
     for row, raw in enumerate(source.code_lines):
         line = raw.rstrip("\r\n")
         base = source.starts[row]
         if prefix := PARAMETER.match(line):
             if field := parameter_field(line, prefix):
-                yield from check_fields(line, base, [field])
+                fields = [field]
+                if source.sv and (kind := TYPE_PARAMETER.match(line, prefix.end())):
+                    fields.insert(0, ("类型参数关键字", kind.start(1), kind.end(1), 28))
+                yield from check_fields(line, base, fields)
             else:
                 yield source.uncertain("复杂或跨行参数的名称列需确认。", base + prefix.start())
             continue
         direction = PORT.match(line)
         if not direction or not is_module_header(source, base + direction.start(1)):
+            if (source.sv and (interface := INTERFACE_PORT.match(line))
+                    and is_module_header(source, base + interface.start(1))
+                    and (name := PORT_NAME.match(line, interface.end()))):
+                width = len(interface[1])
+                yield from check_fields(line, base, [
+                    ("接口类型", interface.start(1), interface.end(1), 4),
+                    ("接口端口名称", name.start(), name.end(), aligned_column(68, 4 + width)),
+                ])
+                continue
             if fields := attributed_fields(line):
                 if all(not source.lines[row][left:start].strip(" \t") for _,left,start,_,_ in fields):
                     yield from check_fields(line, base, [(label, start, end, want) for label, _, start, end, want in fields])
@@ -173,6 +188,9 @@ def check(source):
             while qualifier := QUALIFIER.match(line, offset):
                 type_end = qualifier.end()
                 offset = skip_space(line, type_end)
+            if source.sv and kind[0] == "wire" and (user_type := USER_NET_TYPE.match(line, offset)):
+                type_end = user_type.end(1)
+                offset = user_type.end()
             fields.append(("信号类型", kind.start(), kind.end(), 16))
             previous_end = 16 + len(" ".join(line[kind.start():type_end].split()))
         width_start = offset

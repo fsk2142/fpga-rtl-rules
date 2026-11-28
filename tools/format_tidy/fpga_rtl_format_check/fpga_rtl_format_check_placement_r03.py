@@ -4,7 +4,7 @@
 import re
 
 from fpga_rtl_format_common import run
-from fpga_rtl_format_common.layout import HEADER, field_lines, file_header_frame, prologue, standalone_comments
+from fpga_rtl_format_common.layout import field_lines, file_header_frame, prologue, standalone_comments
 
 
 RULE_ID = "R03"
@@ -13,26 +13,25 @@ CATEGORY = "placement"
 COVERAGE = "partial"
 COMPLETE_UNIT = True
 
-LEGACY_BORDER = "//" + "=" * 82 + "//"
+BORDER = "//" + "=" * 82 + "//"
+DESCRIPTION_SEPARATOR = re.compile(r"//=+(?://)?[ \t]*")
 TOOL_COMMENT = re.compile(r"^//\s*(?:pragma\b|synthesis\b|synopsys\b|verilator\b|cadence\b|"
                           r"translate_(?:on|off)\b|fmt\s*:)", re.I)
 
 
-def legacy_description(source, header_end, first, comments):
-    """识别旧头部里紧邻首指令的独立说明分隔线。"""
-    separator = first - 1
-    if separator <= header_end + 1 or source.lines[separator].rstrip("\r\n") != LEGACY_BORDER:
+def module_description(source, header_end, first):
+    """识别元数据末框线和首指令之间的独立中文说明及可选的结束线。"""
+    rows = [i for i in range(header_end + 1, first) if source.lines[i].strip()]
+    if not rows:
         return None
-    start = next((i for i in range(header_end + 1, separator) if source.lines[i].strip()), separator)
-    if start >= separator:
+    comments = {row: text for row, text, _ in standalone_comments(source)
+                if header_end < row < first}
+    separator = rows.pop() if DESCRIPTION_SEPARATOR.fullmatch(comments.get(rows[-1], "")) else None
+    if (not rows or any(i not in comments or comments[i].startswith("//====") or TOOL_COMMENT.match(comments[i])
+                        for i in rows)
+            or not any(re.search(r"[\u3400-\u9fff]", comments[i]) for i in rows)):
         return None
-    rows = [i for i in range(start, separator) if source.lines[i].strip()]
-    if (rows[-1] != separator - 1 or any(i not in comments for i in rows)
-            or any(source.lines[i].startswith("//====") or TOOL_COMMENT.match(source.lines[i].lstrip())
-                   for i in rows)
-            or not re.search(r"[\u3400-\u9fff]", "".join(source.lines[start:separator]))):
-        return None
-    return start, separator
+    return rows[0], rows[-1], separator
 
 
 def check(source):
@@ -42,16 +41,22 @@ def check(source):
         return
     first = rows[0][0]
     if first and not source.lines[first-1].strip():
-        yield source.line(first-1, "模块说明末行或无说明时的头框须紧接首条指令。")
+        yield source.line(first-1, "模块说明结束线或无说明时的头框须紧接首条指令。")
     fields = field_lines(source)
     start, end = file_header_frame(source, fields)
     if start is not None and end is not None and end < first:
-        body = [i for i in range(end + 1, first) if source.lines[i].strip()]
-        comments = {row for row, _, _ in standalone_comments(source)}
-        if body and all(i in comments for i in body) and body[0] != end + 2:
-            yield source.line(body[0], "文件头末框线与模块说明之间须留一个空行。")
-        elif tuple(name for _, name, _ in fields) == HEADER and legacy_description(source, end, first, comments):
-            yield source.line(first - 1, "旧模块说明分隔线妨碍说明末行紧接首条指令。")
+        description = module_description(source, end, first)
+        if description:
+            begin, last, separator = description
+            if begin != end + 1:
+                yield source.line(end + 1, "文件头末框线须紧接模块说明。")
+            if separator is None or source.lines[separator].rstrip("\r\n") != BORDER:
+                yield source.line(separator if separator is not None else last + 1,
+                                  "模块说明后须单独使用 86 列的结束线。")
+            elif separator != last + 1:
+                yield source.line(last + 1, "模块说明末行须紧接说明结束线。")
+        elif DESCRIPTION_SEPARATOR.fullmatch(source.text[source.starts[end + 1]:source.starts[first]].strip()):
+            yield source.line(end + 1, "无模块说明时，八字段末框线须紧接首条指令。")
     for a, b in zip(rows, rows[1:]):
         if a[1] in {"resetall", "timescale"} and b[1] in {"timescale", "default_nettype"} and b[0]-a[0]>1:
             if all(not row.strip() for row in source.lines[a[0]+1:b[0]]):

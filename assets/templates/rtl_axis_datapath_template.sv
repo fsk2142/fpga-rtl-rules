@@ -8,10 +8,10 @@
 // Copyright    : Unspecified; set from project metadata.                           //
 // Open Source  : Unspecified; set from project license.                            //
 //==================================================================================//
-
 // 单时钟单级弹性 AXIS 数据通路，仅包含 data、last、valid 和 ready。
 // 同步低有效复位清空有效标志；载荷不复位，输出无效时不得使用。
 // 反压时保持事务，持续收发时每拍一笔，ready 组合传递。
+//==================================================================================//
 `resetall
 `timescale 1ns/1ps
 `default_nettype none

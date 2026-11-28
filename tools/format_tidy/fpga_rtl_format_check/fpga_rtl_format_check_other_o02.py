@@ -3,7 +3,7 @@
 
 import re
 
-from fpga_rtl_format_check_construct_r65 import GUARD, guarded_by_generate
+from fpga_rtl_format_check_construct_r65 import GUARD, guard_context, guard_definitions
 from fpga_rtl_format_common import Finding, run
 from fpga_rtl_format_common.layout import ansi_port_lists, instances
 from fpga_rtl_format_common.ports import named_port_tables
@@ -72,6 +72,8 @@ def check(source):
     if index is None:
         index = index_input_ports((source,))
     reported = set()
+    definitions = None
+    definition_errors = ()
     for start, panels in instances(source):
         item = MODULE_TYPE.match(source.code, start)
         module = item[1]
@@ -87,14 +89,18 @@ def check(source):
         if any(None in table or len({item.name for item in table}) != len(table) for table in tables):
             continue
         if required is None:
+            if (module not in index and not any(tables) and GUARD.match(source.code, start)
+                    and guard_context(source, item.start(1))):
+                if definitions is None:
+                    _, definitions, definition_errors = guard_definitions(source)
+                if not definition_errors and module not in definitions:
+                    yield Finding(*item.span(1), f"{module} 是本地无定义的空端口参数守卫，登记由 R65 核查。",
+                                  "info", None)
+                    continue
             if module not in reported:
                 reported.add(module)
                 if module not in index and module in EXTERNAL_MODULES:
                     reason = f"{module} 是已识别的外部原语或宏，当前扫描未核验其输入签名。"
-                    status = "info"
-                elif (module not in index and not tables[0] and GUARD.match(source.code, start)
-                      and guarded_by_generate(source.code, start)):
-                    reason = f"{module} 符合空端口参数守卫外形，守卫由 R65 审查。"
                     status = "info"
                 else:
                     reason = f"无法绑定 {module} 的唯一 ANSI 端口签名，必接输入未核验。"

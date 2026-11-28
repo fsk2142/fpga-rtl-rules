@@ -8,6 +8,7 @@ from . import DIRECTIVE, Finding
 
 SECTIONS = ("Local Parameters", "Types", "Registers", "Combinational Logic", "Sequential Logic",
             "Functions Module", "Task Module", "Module Instantiation", "Assertions", "Other")
+INTERFACE_SECTIONS = ("Local Parameters", "Types", "Signals", "Modports", "Assertions", "Other")
 OPTIONAL = {"Interface", "Debug core"}
 HEADER = ("File Name", "Module Name", "Created Date", "Updated Date", "Version", "Author", "Copyright", "Open Source")
 SUBTITLE = re.compile(r"//---- \S(?:.*\S)? ----[ \t]*$")
@@ -16,6 +17,7 @@ SUBTITLE_SHAPE = re.compile(
     r"//[ \t]*-{2,}(?:[ \t]+|(?!-))(?P<title>\S(?:.*?\S)?)(?:[ \t]+-+|-{2,})(?P<marker>[ \t]+#)?[ \t]*$"
 )
 ASSERTION_FIELD = re.compile(r"^[ \t]*//[ \t]*(用途|触发|失败|Purpose|Trigger|Failure)[ \t]*[:：][ \t]*(\S.*)$")
+PACKAGE_IMPORT = re.compile(r"\s*import\b[^;]*;")
 CONCURRENT_ASSERTION = re.compile(
     r"^[ \t]*(?:\w+[ \t]*:[ \t]*)?(assert|assume|cover)\s+property\s*\(", re.M
 )
@@ -48,6 +50,13 @@ def section_groups(source):
         start = source.point(unit.start(1))["line"] - 1
         end = source.point(source.units[i+1].start(1))["line"] - 1 if i+1 < len(source.units) else len(source.lines)
         yield start, end, [(row, label) for row, label in source.boxes if start < row < end]
+
+
+def section_orders(source):
+    """按编译单元首行提供必需及可选框的顺序。"""
+    return {source.point(unit.start(1))["line"] - 1:
+            INTERFACE_SECTIONS if unit[0].split()[0] == "interface" else ("Interface", *SECTIONS, "Debug core")
+            for unit in source.units}
 
 
 def nearest_comments(source, i):
@@ -94,6 +103,12 @@ def concurrent_assertions(source):
             yield match, closing
 
 
+def after_header_imports(code, offset):
+    while match := PACKAGE_IMPORT.match(code, offset):
+        offset = match.end()
+    return offset
+
+
 def ansi_port_spans(source):
     """返回模块名与可确认的 ANSI 表项。条件编译里的模块或端口表不作绑定。"""
     conditions = []
@@ -101,8 +116,9 @@ def ansi_port_spans(source):
         if region.lastgroup == "directive" and (item := re.match(r"\s*`(ifdef|ifndef|elsif|else|endif)\b", region[0])):
             conditions.append((region.start(), item[1]))
     for header in re.finditer(r"(?m)^\s*module\s+(?:(?:automatic|static)\s+)?(\w+)\b", source.code):
-        port = re.match(r"\s*(#\s*)?\(", source.code[header.end():])
-        closing, entries = read_list(source.code, header.end() + port.end() - 1) if port else (None, [])
+        offset = after_header_imports(source.code, header.end())
+        port = re.match(r"\s*(#\s*)?\(", source.code[offset:])
+        closing, entries = read_list(source.code, offset + port.end() - 1) if port else (None, [])
         if closing is not None and port[1]:
             opening = re.match(r"\s*\(", source.code[closing+1:])
             closing, entries = read_list(source.code, closing + opening.end()) if opening else (None, [])
@@ -155,7 +171,8 @@ def indentation(source, module_rows=None):
     """用平衡的显式语法块确定列位，无法建模的控制区标待确认。"""
     stack = []
     branches = []
-    conditional = {i: name for i, name, _ in directives(source) if name in {"ifdef", "ifndef", "else", "elsif", "endif"}}
+    directive_names = {i: name for i, name, _ in directives(source)}
+    conditional = {i: name for i, name in directive_names.items() if name in {"ifdef", "ifndef", "else", "elsif", "endif"}}
     assertions = {source.point(match.start())["line"] - 1: closing
                   for match, closing in concurrent_assertions(source)}
     closes = {"endmodule": "module", "endpackage": "package", "endinterface": "interface",
@@ -244,7 +261,7 @@ def indentation(source, module_rows=None):
         flat_panel_close = close == ")" and bool(stack and stack[-1] == "flat_panel)")
         flat_close = close == "begin" and bool(stack and stack[-1] == "flat_begin")
         flat_block_close = close in flat_blocks and bool(stack and stack[-1] == flat_blocks[close])
-        module_header_close = header_close and stack[:-1] == ["module"]
+        module_header_close = header_close and stack[:-1] in (["module"], ["interface"])
         if header_close:
             close = "head)"
         if flat_close:
@@ -265,6 +282,30 @@ def indentation(source, module_rows=None):
         if stack and stack[-1] == "item" and close == "begin":
             stack.pop()
         module_direct = stack == ["module"]
+        interface_direct = stack == ["interface"]
+        if interface_direct and key == "modport":
+            match = re.match(r"modport[ \t]+[A-Za-z_][\w$]*[ \t]*\(", statement)
+            closing, _ = read_list(source.code, source.starts[i] + line.index(statement) + match.end() - 1) if match else (None, ())
+            if closing is None:
+                yield source.uncertain("modport 的端口表边界需确认。", source.starts[i])
+                return
+            end_row = source.point(closing)["line"] - 1
+            end_prefix = source.code[source.starts[end_row]:closing]
+            after = source.code[closing + 1:source.starts[end_row] + len(source.code_lines[end_row])]
+            if not re.fullmatch(r"\s*;\s*", after) or any(row in directive_names for row in range(i + 1, end_row + 1)):
+                yield source.uncertain("多个 modport 或条件表的排版需确认。", source.starts[i])
+                return
+            for row in range(i, end_row + 1):
+                text = source.code_lines[row]
+                if not text.strip():
+                    continue
+                expected = 16 if row in {i, end_row} else 20
+                if i < row == end_row and end_prefix.strip():
+                    yield source.line(row, "多行 modport 的闭合 ); 须独立成行。")
+                elif len(text[:len(text) - len(text.lstrip(" \t"))].expandtabs(4)) != expected:
+                    yield source.line(row, f"modport 此行须从第 {expected + 1} 列开始。")
+            continuation_end = end_row
+            continue
         if module_direct and module_rows is not None:
             module_rows.add(i)
         module_type = module_direct and bool(re.match(r"typedef[ \t]+(?:enum|struct)\b", statement))
@@ -282,7 +323,7 @@ def indentation(source, module_rows=None):
         custom_signal = key in local_types and bool(re.match(r"\w+\s+(?:\[[^\]]+\]\s*)*\w+\s*(?:\[|=|;|,)", statement))
         fixed_column = False
         sub_body_column = False
-        if key in {"parameter", "localparam"} or (module_direct and (key in signals or custom_signal)) or module_type or type_close:
+        if key in {"parameter", "localparam"} or ((module_direct or interface_direct) and (key in signals or custom_signal)) or module_type or type_close:
             # 参数和模块直属信号声明使用工程固定列。
             expected = 16
             fixed_column = True
@@ -407,7 +448,9 @@ def indentation(source, module_rows=None):
         elif s.endswith("(") and (s.count("(") > s.count(")") or key == ")"):
             if flat_instance or flat_panel_close:
                 stack.append("flat_panel)")
-            elif header_close or key in {"module", "interface", "function", "task"}:
+            elif (header_close or key in {"module", "interface", "function", "task"}
+                  or (stack == ["module"] and re.fullmatch(r"(?:#\s*)?\(", s)
+                      and is_module_header(source, source.starts[i]))):
                 stack.append("head)")
             else:
                 stack.append(")")
@@ -530,7 +573,8 @@ def is_module_header(source, pos):
     for unit in source.units:
         if unit.end() > pos:
             break
-        stop = source.code.find(";", unit.end())
+        cursor = after_header_imports(source.code, unit.end())
+        stop = source.code.find(";", cursor)
         if stop >= pos and re.search(r"\bmodule\s+" + re.escape(unit[1]) + r"\b", unit[0]):
             return True
     return False

@@ -3,7 +3,7 @@
 
 import re
 from fpga_rtl_format_common import run
-from fpga_rtl_format_common.layout import SUBTITLE, directives, standalone_comments, subtitle_shape
+from fpga_rtl_format_common.layout import SUBTITLE, directives, section_groups, standalone_comments, subtitle_shape
 
 
 RULE_ID = "V10b"
@@ -11,6 +11,7 @@ TITLE = "悬空副标题"
 CATEGORY = "placement"
 COVERAGE = "partial"
 SCOPE_EXIT = re.compile(r"\s*end(?:module|package|interface|generate|function|task|case|property|sequence|class)?\b")
+LOCALPARAM = re.compile(r"\s*localparam\b")
 
 
 def check(source):
@@ -32,6 +33,25 @@ def check(source):
 
     section_openers = {next_boundary(i + 2) for i, _ in source.boxes
                        if i - 1 in frames and i + 1 in frames}
+    parameter_ranges = []
+    for _, unit_end, boxes in section_groups(source):
+        for (row, name), (next_row, _) in zip(boxes, [*boxes[1:], (unit_end, "")]):
+            if name == "Local Parameters" and row - 1 in frames and row + 1 in frames:
+                parameter_ranges.append((row + 2, next_row))
+
+    def follows_closed_parameter_group(parent, child):
+        for start, stop in parameter_ranges:
+            if not start < parent < child < stop or source.lines[parent - 1].strip():
+                continue
+            previous = parent - 2
+            while previous >= start and not code[previous].strip():
+                previous -= 1
+            return (previous >= start and LOCALPARAM.match(code[previous]) and code[previous].rstrip().endswith(";")
+                    and LOCALPARAM.match(code[child])
+                    and not SCOPE_EXIT.search(code[previous])
+                    and not any(row in directive_rows for row in range(previous, parent)))
+        return False
+
     for i in sorted(titles):
         if not SUBTITLE.fullmatch(comments[i]):
             continue
@@ -40,8 +60,9 @@ def check(source):
             child_target = next_boundary(target + 1)
             explained = any(re.match(r"//[ \t]+\S", comments.get(row, ""))
                             and comments[row].strip() != "// None." for row in range(i + 1, target))
-            if (i in section_openers and explained and has_code(child_target)
-                    and not any(row in directive_rows for row in range(i, child_target + 1))):
+            if (explained and has_code(child_target)
+                    and not any(row in directive_rows for row in range(i, child_target + 1))
+                    and (i in section_openers or follows_closed_parameter_group(i, child_target))):
                 continue
             yield source.uncertain("连续副标题可能属于分层功能组，需确认归属。", source.starts[i])
         elif not has_code(target):

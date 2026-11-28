@@ -2,7 +2,7 @@
 """用途：检查 N2 合法段名，输出可定位的源码诊断。"""
 
 from fpga_rtl_format_common import run
-from fpga_rtl_format_common.layout import OPTIONAL, SECTIONS, section_groups
+from fpga_rtl_format_common.layout import section_groups, section_orders
 
 
 RULE_ID = "N2"
@@ -14,9 +14,10 @@ COMPLETE_UNIT = True
 
 def check(source):
     """读取共享源码视图并逐条报告。"""
-    for _, _, boxes in section_groups(source):
+    orders = section_orders(source)
+    for start, _, boxes in section_groups(source):
         for line, name in boxes:
-            if name not in set(SECTIONS) | OPTIONAL:
+            if name not in orders[start]:
                 yield source.line(line, f"工程段框未登记：{name}。")
 
 

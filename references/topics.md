@@ -12,3 +12,5 @@
 | [断言与参数守卫](rules/assertions-and-guards.md) | V13 V14 R19 R32 R50 V17 R65 |
 
 [编写与模板](authoring.md) · [检查结果](scope-and-results.md) · [可选 format_tidy 复核](format-tidy.md)
+
+独立接口和包导入见[过程、状态机与连接](rules/rtl-constructs.md#systemverilog-接口与包导入)，头文件守卫和宏见[排版、空白与表达式](rules/layout-and-alignment.md#头文件与宏)，方言写法见[模板片段](../assets/snippets/dialect-examples.md)。

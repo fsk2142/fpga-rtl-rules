@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 
@@ -15,9 +16,10 @@ TITLE = "elaboration 守卫的写法与登记"
 CATEGORY = "construct"
 COVERAGE = "partial"
 
-GUARD = re.compile(r"^[ \t]*(?P<name>\w+(?:_needs_|_supports_only_)\w+)"
+GUARD = re.compile(r"^[ \t]*(?P<name>\w+(?:_needs_|_supports_only_|_requires_profile_)\w+)"
                    r"[ \t]+(?P<inst>u_\w+)[ \t]*\([ \t]*\)[ \t]*;", re.M)
-MODULE = re.compile(r"(?<![\w$])module\s+(?:(?:automatic|static)\s+)?(\\\S+|[\w$]+)")
+MODULE = re.compile(r"(?<![\w$])(?:module|macromodule)\s+(?:(?:automatic|static)\s+)?(\\\S+|[\w$]+|`\w+)")
+INCLUDE = re.compile(r"\s*`include\b(?:[ \t]+\"([^\"\r\n]+)\")?")
 BASE = str(Path(__file__).resolve().parents[2])
 
 
@@ -30,21 +32,30 @@ def module_dirs(root):
     return [folder.parent for folder in common.module_roots(root)]
 
 
-def definition_paths(modules, dependency_paths):
+def definition_paths(root, modules, dependency_paths):
+    """清单缺失时，按同样的排除目录规则读取本地扫描根。"""
     files = set(dependency_paths)
-    for module in modules:
-        files.update(p for p in (module / "rtl").rglob("*")
-                     if p.is_file() and p.suffix.lower() in common.EXTENSIONS)
-    return sorted(files)
+    errors = []
+    folders = [module / "rtl" for module in modules] if modules else ([root] if root else [])
+    for folder in folders:
+        for base, dirs, names in os.walk(folder, onerror=errors.append):
+            if not modules:
+                dirs[:] = [name for name in dirs if name.lower() not in common.EXCLUDED
+                           and not name.lower().startswith(("_bak_", "_archive"))]
+            files.update((Path(base) / name).resolve() for name in names
+                         if Path(name).suffix.lower() in common.EXTENSIONS)
+    return files, [str(error) for error in errors]
 
 
-def registration_paths(root, modules):
-    if not modules:
-        return []
-    manifest = root / "format_tidy/design_modules.json"
-    configured = json.loads(manifest.read_text(encoding="utf-8-sig")).get("guard_documents", {})
-    if not isinstance(configured, dict):
-        raise ValueError("guard_documents 必须按清单模块路径组织")
+def registration_paths(root, modules, owners):
+    try:
+        manifest = (root / "format_tidy/design_modules.json").read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        configured = {}
+    else:
+        configured = json.loads(manifest).get("guard_documents", {})
+        if not isinstance(configured, dict):
+            raise ValueError("guard_documents 必须按清单模块路径组织")
     files = set()
     for name, paths in configured.items():
         module = root / name
@@ -58,13 +69,38 @@ def registration_paths(root, modules):
             if (relative.anchor or relative.suffix.lower() != ".md"
                     or not path.resolve().is_relative_to(module.resolve())):
                 raise ValueError(f"guard_documents 的 {value!r} 必须指向 {name!r} 内的 Markdown 文件")
-            files.add(path)
-    for module in modules:
-        files.update((module / "spec").glob("*.md"))
+            if module in owners:
+                files.add(path)
+    for module in owners:
+        try:
+            files.update(path for path in (module / "spec").iterdir() if path.suffix.lower() == ".md")
+        except FileNotFoundError:
+            pass
         coverage = module / "verif/coverage.md"
-        if coverage.is_file():
+        try:
+            coverage.stat()
+        except FileNotFoundError:
+            pass
+        else:
             files.add(coverage)
     return sorted(files)
+
+
+def registration_owner(root, modules, source_path):
+    if source_path is None:
+        return None
+    if modules:
+        owners = [module for module in modules if source_path.is_relative_to(module / "rtl")]
+        return owners[0] if len(owners) == 1 else None
+    if source_path.is_relative_to(root):
+        for folder in source_path.parents:
+            if not folder.is_relative_to(root):
+                break
+            if folder.name.lower() == "rtl":
+                return folder.parent
+        if source_path.parent == root:
+            return root
+    return None
 
 
 def cache_signature(root=None, dependency_paths=()):
@@ -72,10 +108,13 @@ def cache_signature(root=None, dependency_paths=()):
     try:
         root = base_dir(root)
         modules = module_dirs(root)
-        paths = {root / "format_tidy/design_modules.json", *definition_paths(modules, dependency_paths)}
-        records = []
+        files, errors = definition_paths(root, modules, dependency_paths)
+        paths = {root / "format_tidy/design_modules.json", *files}
+        records = [("rtl", error) for error in sorted(errors)]
         try:
-            paths.update(registration_paths(root, modules))
+            owners = set(modules) if modules else {
+                owner for path in dependency_paths if (owner := registration_owner(root, modules, path)) is not None}
+            paths.update(registration_paths(root, modules, owners))
         except (OSError, ValueError, TypeError) as error:
             records.append(("guard_documents", str(error)))
         for path in sorted(paths):
@@ -182,10 +221,6 @@ def guard_scope(text, pos):
     return (None if uncertain else False), None
 
 
-def guarded_by_generate(text, pos):
-    return guard_scope(text, pos)[0]
-
-
 def conditional_at(source, pos):
     depth = 0
     for region in source.regions:
@@ -197,76 +232,109 @@ def conditional_at(source, pos):
     return depth != 0
 
 
-def check(source):
-    guards = list(GUARD.finditer(source.code))
-    if not guards:
-        return
+def guard_context(source, position):
+    """只把可确认属于模块级 if 生成分支的候选视作参数守卫。"""
+    scope, span = guard_scope(source.code, position)
+    if scope is None or conditional_at(source, position):
+        return None
+    if span and "`" in source.code[span[0]:span[1]]:
+        return None
+    for region in source.regions:
+        if region.lastgroup == "directive" and (
+                (region.start() < position and INCLUDE.match(region[0]))
+                or (span and span[0] < region.start() < span[1]
+                    and re.match(r"\s*`(?:ifdef|ifndef|elsif|else|endif|include)\b", region[0]))):
+            return None
+    return scope
+
+
+def guard_definitions(source):
+    """枚举已知 RTL 的模块定义，保留读取或预处理造成的歧义。"""
     root = base_dir(source.project_root)
     try:
         modules = module_dirs(root)
-        files = definition_paths(modules, source.dependency_paths)
+        local_root = root if source.project_root is not None else None
+        files, errors = definition_paths(local_root, modules, source.dependency_paths)
     except (OSError, ValueError, TypeError, KeyError) as error:
-        yield source.uncertain(f"R65 工程上下文无法读取：{error}", guards[0].start())
-        return
+        return (), {}, [str(error)]
 
     sources = [source]
-    errors = []
-    for path in files:
+    if not modules and (local_root is None or source.path is None or not source.path.is_relative_to(local_root)):
+        errors.append("缺少可读取的本地 RTL 扫描范围")
+    for path in sorted(files):
         if path == source.path:
             continue
         try:
-            item = Source(path.read_bytes(), path.suffix, path.name)
+            item = Source(path.read_bytes(), path.suffix, str(path))
             if item.encoding_error is not None:
                 raise ValueError("RTL 不能按 UTF-8 解码")
             sources.append(item)
         except (OSError, ValueError) as error:
             errors.append(f"{path}: {error}")
 
-    owners = [module for module in modules if source.path is not None
-              and source.path.is_relative_to(module / "rtl")]
+    definitions = {}
+    for item in sources:
+        if re.search(r"^[ \t]*`[A-Za-z_]\w*", item.code, re.M):
+            errors.append(f"{item.filename or '当前源'} 含有可能生成声明的独立宏调用")
+        code = list(item.code)
+        escaped = [region for region in item.regions if region.lastgroup == "escaped"]
+        for region in escaped:
+            code[region.start():region.end()] = item.text[region.start():region.end()]
+        for match in MODULE.finditer("".join(code)):
+            if any(region.start() <= match.start() < region.end() for region in escaped):
+                continue
+            name = match[1].lstrip("\\")
+            if name.startswith("`") or item.code.startswith("`", match.end(1)):
+                errors.append(f"{item.filename or '当前源'} 的模块名需要宏展开")
+            else:
+                definitions[name] = definitions.get(name, False) or not conditional_at(item, match.start())
+        for region in item.regions:
+            if region.lastgroup == "directive" and (include := INCLUDE.match(region[0])):
+                if not include[1] or item.path is None or (item.path.parent / include[1]).resolve() not in files:
+                    errors.append(f"{item.filename or '当前源'} 包含本地扫描未覆盖的 include")
+    return modules, definitions, errors
+
+
+def check(source):
+    guards = [guard for guard in GUARD.finditer(source.code) if not any(
+        guard.start("name") <= region.start() < guard.end() and region.lastgroup in {"string", "escaped"}
+        for region in source.regions)]
+    if not guards:
+        return
+
+    root = base_dir(source.project_root)
+    modules, definitions, errors = guard_definitions(source)
+    owner = registration_owner(root, modules, source.path)
     documents = []
-    if len(owners) == 1:
+    if owner is not None:
         try:
-            for path in registration_paths(root, modules):
-                if path.is_relative_to(owners[0]):
-                    documents.append(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, TypeError) as error:
+            for path in registration_paths(root, modules, {owner}):
+                if not path.resolve().is_relative_to(owner.resolve()):
+                    raise ValueError(f"登记文档 {path} 位于所属模块目录之外")
+                documents.append(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError, KeyError) as error:
             errors.append(str(error))
 
     for guard in guards:
         name = guard["name"]
-        scope, span = guard_scope(source.code, guard.start())
-        conditional = conditional_at(source, guard.start()) or (span and any(
-            span[0] < region.start() < span[1] and region.lastgroup == "directive"
-            and re.match(r"\s*`(?:ifdef|ifndef|elsif|else|endif|include)\b", region[0]) for region in source.regions))
-        included = any(region.start() < guard.start() and region.lastgroup == "directive"
-                       and re.match(r"\s*`include\b", region[0]) for region in source.regions)
-        if scope is None or conditional or included:
+        scope = guard_context(source, guard.start("name"))
+        if scope is None:
             yield Finding(*guard.span("name"), f"{name} 的生成分支受预处理或未解析结构影响，归属未确认。", "unresolved", None)
             continue
         if not scope:
             yield Finding(*guard.span("name"), f"{name} 不在 generate 的 if 分支里；守卫未受条件生成保护。")
             continue
-        definitions = []
-        for item in sources:
-            code = list(item.code)
-            escaped = [region for region in item.regions if region.lastgroup == "escaped"]
-            for region in escaped:
-                code[region.start():region.end()] = item.text[region.start():region.end()]
-            for match in MODULE.finditer("".join(code)):
-                if match[1].lstrip("\\") == name and not any(
-                        region.start() <= match.start() < region.end() for region in escaped):
-                    definitions.append((item, match))
-        if definitions:
-            certain = any(not conditional_at(item, match.start()) for item, match in definitions)
-            yield Finding(*guard.span("name"), f"{name} 已存在同名模块定义，不能保持故意无定义的参数守卫。",
-                          "warning" if certain else "review", "serious" if certain else None)
+        if name in definitions:
+            if definitions[name]:
+                yield Finding(*guard.span("name"), f"{name} 已存在同名模块定义，不能保持故意无定义的参数守卫。")
+            else:
+                yield Finding(*guard.span("name"), f"{name} 的同名模块定义受条件编译影响。", "unresolved", None)
             continue
         if errors:
             yield Finding(*guard.span("name"), f"{name} 的定义/登记范围读取未完成：{errors[0]}", "unresolved", None)
             continue
-        if len(owners) != 1:
-            yield Finding(*guard.span("name"), f"{name} 缺少有效清单或所属模块不唯一。", "unresolved", None)
+        if modules and owner is None:
+            yield Finding(*guard.span("name"), f"{name} 的清单所属模块无法唯一确定。", "unresolved", None)
             continue
         identifier = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
         registered = any(identifier.search(text) for text in documents)

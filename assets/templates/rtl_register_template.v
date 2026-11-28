@@ -8,9 +8,9 @@
 // Copyright    : Unspecified; set from project metadata.                           //
 // Open Source  : Unspecified; set from project license.                            //
 //==================================================================================//
-
 // 同步低有效复位的使能数据寄存器，位宽由正整数 DATA_W 指定。
 // 复位清零；使能时在时钟正沿采样输入；未使能时保持输出。
+//==================================================================================//
 `resetall
 `timescale 1ns/1ps
 `default_nettype none

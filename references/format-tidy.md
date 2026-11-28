@@ -17,7 +17,7 @@ RTL 编写以本 skill 的规则为依据。`tools/format_tidy/` 提供核心检
 
 传入工程根目录和待处理的 RTL 文件。若工程存在 `format_tidy/design_modules.json`，使用模块登记与端口前缀。没有清单时，显式 `--root` 支持只读查找工程内的依赖 RTL。报告和整理仍以指定文件及 RTL 范围、FSK 作者门槛为准。以下示例从 skill 根目录运行，在其他工作目录中使用工具的绝对路径。
 
-R65 默认在所属模块的 `spec/*.md` 和 `verif/coverage.md` 内查登记。可在清单的 `guard_documents` 中增补，键为 `compile_order` 中的模块路径，值为该模块目录下的相对 Markdown 路径列表。
+R65 默认在所属模块的 `spec/*.md` 和 `verif/coverage.md` 内查登记。可在清单的 `guard_documents` 中增补，键为 `compile_order` 中的模块路径，值为该模块目录下的相对 Markdown 路径列表。无清单时，显式工程根允许扫描已知依赖与可确认的所属模块。仅缺登记时返回 `review`，宏、读取或归属范围未确认时仍按证据报告。
 
 ```text
 python -X utf8 -B "tools/format_tidy/fpga_rtl_format_check/fpga_rtl_format_check_all.py" --profile core --json --root "<project>" "<rtl-file>"
@@ -29,4 +29,4 @@ python -X utf8 -B "tools/format_tidy/fpga_rtl_format_cleanup/fpga_rtl_format_cle
 
 ## 修改器
 
-默认机械项为 R02、R06、R59、R61、R63、V5、V15、V16、V25。带旧式模块说明分隔线的文件可显式指定 `--rule R03`，将可明确识别的旧头部迁移为新版间隔。整理默认只预演。实际整理时确认报告与当前源哈希匹配，再将 `--dry-run` 换为 `--apply`。写回后重查相关规则并验证再次预演无改动。
+默认机械项为 R02、R06、R59、R61、R63、V5、V15、V16、V25。可显式指定 `--rule R03`，整理可明确识别的文件头，让中文模块说明紧接元数据末框线，再用 86 列结束线紧接 `resetall`。整理默认只预演。实际整理时确认报告与当前源哈希匹配，再将 `--dry-run` 换为 `--apply`。写回后重查相关规则并验证再次预演无改动。

@@ -2,7 +2,7 @@
 """用途：检查 N3 段序，输出可定位的源码诊断。"""
 
 from fpga_rtl_format_common import run
-from fpga_rtl_format_common.layout import SECTIONS, section_groups
+from fpga_rtl_format_common.layout import section_groups, section_orders
 
 
 RULE_ID = "N3"
@@ -14,8 +14,9 @@ COMPLETE_UNIT = True
 
 def check(source):
     """读取共享源码视图并逐条报告。"""
-    order = ("Interface", *SECTIONS, "Debug core")
-    for _, _, boxes in section_groups(source):
+    orders = section_orders(source)
+    for start, _, boxes in section_groups(source):
+        order = orders[start]
         last = -1
         seen = set()
         for line, name in boxes:

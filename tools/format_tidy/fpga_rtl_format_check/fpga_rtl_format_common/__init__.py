@@ -451,7 +451,7 @@ def run(argv=None, single=None):
         index_candidates.update(p for p in project_paths if p.is_relative_to(project))
         dependency_paths = tuple(sorted(p for p in index_candidates
                                         if in_check_scope(p, report_path(p, root), library, project_root=project,
-                                                          include_stub="R65" in active_ids)))
+                                                          include_stub=bool({"O02", "R65"} & active_ids))))
     if {"V21", "O02"} & active_ids:
         port_sources = list(port_index_sources(p for p in dependency_paths if "_stub" not in p.stem.lower()))
         if "V21" in active_ids:
@@ -565,7 +565,7 @@ def load_snapshot(path, root, ids, waivers, fixed_ports=None, *, project=None, d
     identity = [str(root.resolve()), str(project), ids, sorted(waivers.items()), fixed_ports]
     if "P1" in ids:
         identity.append(protocol_port_prefixes(project))
-    if "R65" in ids:
+    if {"R65", "O02"}.intersection(ids):
         identity.append(load_rules()["R65"].cache_signature(project, dependency_paths=dependency_paths))
     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8"))
     for script in sorted([*HOME.glob("fpga_rtl_format_check_*.py"), *Path(__file__).parent.glob("*.py")]):

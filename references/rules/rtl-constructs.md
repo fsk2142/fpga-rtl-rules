@@ -34,6 +34,10 @@ SystemVerilog 用 always_comb、always_ff、always_latch 表达组合、边沿�
 
 case/casez/casex 通常明确 default；已有完整性依据且项目允许无 default 的用法保留具体依据。unique/priority 及默认动作由真实语义决定，不能仅凭少了 default 就替工程作语义决定；添加 default 不等于综合网表具备非法状态自恢复。
 
+新写精确译码优先普通 `case`。需要集合、范围或仅在标签侧使用通配且目标工具支持时，可用 SV `case (expr) inside`。范围写 `[a:b]`，标签分隔冒号按 R34；使用该语句仍须核对 X/Z 与重叠项的首个匹配行为。Vivado UG901 将集合匹配 `case` 列为不支持，用于其可综合代码时可用定宽标签或明确的条件范围。禁止机械替换既有 `casex`/`casez`，它们的 X/Z 通配语义可能是原设计契约。
+
+`unique` 要证明各项互斥，并核对合法输入范围及默认分支；`priority` 要证明覆盖完整，重叠时验证分支优先次序。两者都应有覆盖相关合法和边界情形的仿真。`case` 的 `default` 仍按本条默认项要求处理，`if` 的 `else` 按实际默认行为书写。现有 `unique0` 按允许无匹配的互斥语义核对。修饰符与后随 `case`/`if` 间留一个空格。参见 [IEEE 1800-2023 §12](https://standards.ieee.org/ieee/1800/7743/)、[Vivado UG901 case 说明](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Case-Statement)和[构造支持表](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/SystemVerilog-Constructs)。
+
 ## R34 case 项标签与分隔冒号
 
 case 标签与分隔冒号之间至少一空格，同一表可额外填充对齐；冒号后同行语句前一空格，如 ST_IDLE : begin。多标签是同一项，不能将三目、范围或具名块的冒号套入。
@@ -45,6 +49,8 @@ case 标签与分隔冒号之间至少一空格，同一表可额外填充对齐
 ## R17 生成块命名
 
 生成块按实际语法命名，使用稳定的 g_ 功能名。显式和隐式生成都考虑层次绑定；过程内普通 for 不是生成块，更名不能破坏实例层次或约束路径。
+
+新写 SV 和 Verilog-2001 生成区都使用顶格 `generate`/`endgenerate`，所属 `genvar` 声明紧接在生成区上方，声明头顶格。`if`/`else`、`for`、`case` 各生成分支都用 `begin : g_<功能名>`。嵌套生成项在同一个外部生成区内增加层级，避免嵌套书写 `generate`/`endgenerate`。移动已有 `genvar`、改用显式生成区或给已有分支命名前核对作用域、生成层次、约束和外部连接。参见 [IEEE 1364-2001](https://standards.ieee.org/ieee/1364/2052/)和 [Vivado UG901 生成语句](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Generate-Statements)。
 
 ## R23 控制关键字与条件括号
 
@@ -69,6 +75,8 @@ endmodule、endpackage、endfunction、endtask、endgenerate、endcase 等闭合
 ## V21 端口连接表达式
 
 普通端口优先裸标识符，允许显式空接与定宽字面量。固定宽度端口的复制常量必须先具名；只有绑定到已声明模块参数或其推导 localparam 的参数化端口才可保留复制。未知宽度、同名多定义、未定义符号不能当豁免。已确认的 genvar 位选和厂商模板例外记为 info。互斥条件中的命名连接按各分支分别核对。
+
+SV 常量连接遵守 R30 的宽度边界；接口端口连接匹配该端口要求的接口类型与 modport，使用显式具名连接。确认接口定位与成员方向后再判断绑定。
 
 ## K1 可疑穿透 net
 
@@ -102,9 +110,19 @@ endmodule、endpackage、endfunction、endtask、endgenerate、endcase 等闭合
 
 多行 ANSI function/task 形参逐个顶层项起行，方向/类型/位宽/名字使用同表相对列；保留合规短单行及传统 Verilog 体内形参。默认表达式内逗号不拆项，形参不套模块端口方向前缀和绝对列。
 
+新写可综合 SV 函数显式使用 `function automatic`，使未另行限定的局部变量按调用分配。更改已有函数的生命周期前须确认没有跨调用状态、初始化或层次引用。SV 过程内的短作用域循环索引优先写 `for (int i = 0; ...)`；Verilog-2001 在相应具名过程块的声明区声明 `integer` 索引，循环初值另写在 `for` 头。两者均按综合要求约束迭代上限，索引留在最小可用作用域。参见 [IEEE 1800-2023 §12.7.1、§13](https://standards.ieee.org/ieee/1800/7743/)及 [Vivado UG901 函数](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Functions-Automatic-and-Static)。
+
 ## R60 普通调用名称与括号相邻
 
 函数/任务/系统调用名紧邻开括号，如 lookup(addr)、$clog2(DEPTH)。if (valid) 与实例 .PORT ( net ) 分别按控制和连接规则处理；多行实参保留其列表与行宽边界。
+
+## SystemVerilog 接口与包导入
+
+- 自有独立 `interface` 单元沿用 R21 的文件同名原则和 86 列八字段文件头，`Module Name` 填接口名。完整独立文件首尾指令沿用 V2/R04，指令或标签以 `endinterface` 为锚核对。接口使用六节 `Local Parameters → Types → Signals → Modports → Assertions → Other`，章框沿用 N6，空节 `// None.`。模块和包遵守 N1–N6 的固定十节。
+- 多行 `modport` 声明头和闭合 `);` 放第 17 列，各项第 21 列，显式书写方向。模块 ANSI 端口表的 `if_name.modport` 类型和名称按 R06。按接口成员在该模块看到的方向验证生产者/消费者，并核对目标工具对接口语法、顶层展开和 modport 的支持。
+- 模块参数或端口类型需要包符号时，将 `import pkg::symbol;` 单独放在 `module name` 下方从第 5 列起写，位于参数 `# (` 或端口 `(` 之前。每个导入独立起行，优先显式导入，确需整包时才用 `import pkg::*;`；以 `pkg::symbol` 限定引用也可。仅用于模块体时导入放在使用之前的最小有效作用域，并核对编译顺序、遮蔽和重名。包内按内容使用 Local Parameters、Types、Functions Module、Task Module 等既有章节。
+
+静态检查覆盖可识别的简单 `modport` 排版与 ANSI 接口端口列位。复杂列表、成员方向和实际类型绑定需要人工复核。参见[方言片段](../../assets/snippets/dialect-examples.md)、[IEEE 1800-2023 §25–26](https://standards.ieee.org/ieee/1800/7743/)、[Vivado UG901 Modports](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Modports)及 [Packages](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Packages)。
 
 ## 过程与连接示例
 
