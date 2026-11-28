@@ -1,25 +1,22 @@
 # -*- coding: utf-8 -*-
 """用途：检查 V5 副标题外形，输出可定位的源码诊断。"""
 
-import re
 from fpga_rtl_format_common import run
-from fpga_rtl_format_common.layout import SUBLIKE, SUBTITLE, standalone_comments
+from fpga_rtl_format_common.layout import SUBTITLE, standalone_comments, subtitle_shape
 
 
 RULE_ID = "V5"
 TITLE = "副标题外形"
 CATEGORY = "layout"
 COVERAGE = "partial"
-SUBTITLE_TAIL = re.compile(r"[ \t]+-+(?:[ \t]+#)?[ \t]*$")
 
 
 def malformed_subtitles(source):
     """返回经词法识别、且位于文件头之外的畸形副标题。"""
     for i, value, match in standalone_comments(source):
-        if (match.start() >= source.header_limit and SUBLIKE.match(value)
-                and SUBTITLE_TAIL.search(value)
-                and not SUBTITLE.fullmatch(value)):
-            yield i, value, match
+        if match.start() >= source.header_limit and not SUBTITLE.fullmatch(value):
+            if shape := subtitle_shape(value):
+                yield i, shape, match
 
 
 def check(source):

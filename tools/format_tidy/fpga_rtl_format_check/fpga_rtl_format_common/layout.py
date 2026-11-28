@@ -12,7 +12,13 @@ OPTIONAL = {"Interface", "Debug core"}
 HEADER = ("File Name", "Module Name", "Created Date", "Updated Date", "Version", "Author", "Copyright", "Open Source")
 SUBTITLE = re.compile(r"//---- \S(?:.*\S)? ----[ \t]*$")
 SUBLIKE = re.compile(r"//[ \t]*-{2,}[ \t]+\S")
+SUBTITLE_SHAPE = re.compile(
+    r"//[ \t]*-{2,}(?:[ \t]+|(?!-))(?P<title>\S(?:.*?\S)?)(?:[ \t]+-+|-{2,})(?P<marker>[ \t]+#)?[ \t]*$"
+)
 ASSERTION_FIELD = re.compile(r"^[ \t]*//[ \t]*(用途|触发|失败|Purpose|Trigger|Failure)[ \t]*[:：][ \t]*(\S.*)$")
+CONCURRENT_ASSERTION = re.compile(
+    r"^[ \t]*(?:\w+[ \t]*:[ \t]*)?(assert|assume|cover)\s+property\s*\(", re.M
+)
 BLOCK = re.compile(r"^[ \t]*(?:always(?:_ff|_comb|_latch)?|function|task)\b")
 
 
@@ -68,6 +74,24 @@ def standalone_comments(source):
         row = source.point(match.start())["line"] - 1
         if not source.text[source.starts[row]:match.start()].strip():
             yield row, match[0], match
+
+
+def subtitle_shape(value):
+    """识别带标题文字的双侧横线，包括尚未规范的空白。"""
+    shape = SUBTITLE_SHAPE.fullmatch(value)
+    if shape and shape["title"].strip("- \t"):
+        return shape
+    return None
+
+
+def concurrent_assertions(source):
+    """返回能配对属性括号、且未跨越条件编译的并发断言。"""
+    conditional = [source.starts[row] for row, name, _ in directives(source)
+                   if name in {"ifdef", "ifndef", "else", "elsif", "endif"}]
+    for match in CONCURRENT_ASSERTION.finditer(source.code):
+        closing, _ = read_list(source.code, match.end() - 1)
+        if closing is not None and not any(match.start() < pos < closing for pos in conditional):
+            yield match, closing
 
 
 def ansi_port_spans(source):
@@ -132,6 +156,8 @@ def indentation(source, module_rows=None):
     stack = []
     branches = []
     conditional = {i: name for i, name, _ in directives(source) if name in {"ifdef", "ifndef", "else", "elsif", "endif"}}
+    assertions = {source.point(match.start())["line"] - 1: closing
+                  for match, closing in concurrent_assertions(source)}
     closes = {"endmodule": "module", "endpackage": "package", "endinterface": "interface",
               "endgenerate": "generate", "endfunction": "function", "endtask": "task",
               "endcase": "case", "endproperty": "property", "end": "begin"}
@@ -188,15 +214,24 @@ def indentation(source, module_rows=None):
             continue
         if not s or i <= continuation_end:
             continue
-        # 简单并发断言的排版归 R32，避免将断言体续行当成独立语句。
-        assertion = re.match(r"\s*(?:\w+\s*:\s*)?(?:assert|assume|cover)\s+property\s*\(", line)
-        if assertion:
-            closing, _ = read_list(source.code, source.starts[i] + assertion.end() - 1)
-            if closing is not None:
-                action = re.match(r"\s*(?:(?:else\s+)?\$(?:error|fatal|warning|info)\s*\([^;]*?\)\s*)?;",
-                                  source.code[closing+1:])
-                if action:
-                    continuation_end = source.point(closing + action.end())["line"] - 1
+        # 属性续行由 R32 管理。失败动作的 begin/end 和内部语句仍按实际块层级检查。
+        if (closing := assertions.get(i)) is not None:
+            tail = source.code[closing + 1:]
+            block = re.match(r"\s*else[ \t]+(begin)(?:[ \t]*:[ \t]*\w+)?[ \t]*(?=\r|\n|$)", tail)
+            if block:
+                closing_row = source.point(closing)["line"] - 1
+                action_row = source.point(closing + 1 + block.start(1))["line"] - 1
+                if not any(row in conditional for row in range(closing_row + 1, action_row + 1)):
+                    continuation_end = action_row - 1
+                    if action_row == closing_row:
+                        stack.append("begin")
+                        continuation_end = closing_row
+                    continue
+            action = re.match(r"\s*(?:(?:else\s+)?\$(?:error|fatal|warning|info)\s*\([^;]*?\)\s*)?;", tail)
+            if action:
+                end_row = source.point(closing + action.end())["line"] - 1
+                if not any(row in conditional for row in range(i + 1, end_row + 1)):
+                    continuation_end = end_row
                     continue
         statement = re.sub(r"^(?:\(\*[^\r\n]*?\*\)[ \t]*)+", "", s)
         first = re.match(r"\w+|[)}]", statement)
@@ -441,12 +476,13 @@ def type_declaration_columns(source, kind):
             break
 
 
-def pending(source, pattern, reason):
+def pending(source, pattern, reason, *, advisory=False):
     """定位候选，语法或业务依据不足时不判违规。"""
+    status = "advisory" if advisory else "unresolved"
     if match := re.search(pattern, source.code, re.M):
-        yield source.uncertain(reason, match.start())
+        yield Finding(match.start(), match.start(), reason, status, None)
     elif re.search(r"\x60\w+", source.code):
-        yield source.uncertain("含未展开宏，本规则的目标可能不在原始文本中。")
+        yield Finding(0, 0, "含未展开宏，本规则的目标可能不在原始文本中。", status, None)
 
 
 def aliases(source, *ids):
@@ -468,7 +504,9 @@ def group_check(source, pattern, label, *, module_only=False):
             j = i
             while j and source.lines[j-1].strip() and not source.lines[j-1].lstrip().startswith("//===="):
                 j -= 1
-            if not any(SUBTITLE.fullmatch(x.strip()) for x in source.lines[j:i]):
+            if not any(j <= row < i and match.start() >= source.header_limit
+                       and (SUBTITLE.fullmatch(value) or subtitle_shape(value))
+                       for row, value, match in standalone_comments(source)):
                 yield source.line(i, f"{label}附近没有明确副标题，需核对组边界。", "review", None)
             return
 

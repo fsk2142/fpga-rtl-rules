@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""检查 R63 的四空格网格与可识别的调用续行层级，保留 R59 的语义对齐。"""
+"""检查 R63 的四空格网格与调用续行层级，保留 R32 和 R59 的布局。"""
 
 import re
 
 from fpga_rtl_format_common import run
 from fpga_rtl_format_common.layout import directives, read_list
+from fpga_rtl_format_check_layout_r32 import operator_targets as r32_operator_targets
 from fpga_rtl_format_check_layout_r59 import targets as r59_targets
 
 
@@ -46,11 +47,12 @@ def targets(source):
     # `grouped` 收「跨行分组括号内的三目」：这些行 R59 接受「基准列之后、四空格网格」，
     # 而落不落在那个网格上正是本规则的判据 —— 所以它们不能整行让给 R59。
     grouped = {}
-    r59_rows = set(r59_targets(source, None, grouped)) - set(grouped)
+    owned_rows = set(r59_targets(source, None, grouped)) - set(grouped)
+    owned_rows.update(row for row, _, _ in r32_operator_targets(source))
     floors = call_floors(source)
 
     for index, line in enumerate(source.code_lines):
-        if not line.strip() or index in r59_rows or "\t" in line:
+        if not line.strip() or index in owned_rows or "\t" in line:
             continue
         stripped = line.lstrip(" ")
         lead = len(line) - len(stripped)

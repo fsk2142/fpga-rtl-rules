@@ -13,7 +13,7 @@ COVERAGE = "candidate"
 
 def check(source):
     """读取共享源码视图并逐条报告。"""
-    yield from pending(source,r"\b(?:s_axis_|m_axis_|s_axi_|m_axi_|rgmii_|mdio_)\w+","需核对实际协议握手和功能组，名称只能识别候选。")
+    yield from pending(source,r"\b(?:s_axis_|m_axis_|s_axi_|m_axi_|rgmii_|mdio_)\w+","需核对实际协议握手和功能组，名称只能识别候选。", advisory=True)
 
 
 if __name__ == "__main__":

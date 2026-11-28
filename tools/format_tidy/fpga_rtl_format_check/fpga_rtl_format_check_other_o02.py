@@ -3,8 +3,10 @@
 
 import re
 
+from fpga_rtl_format_check_construct_r65 import GUARD, guarded_by_generate
 from fpga_rtl_format_common import Finding, run
 from fpga_rtl_format_common.layout import ansi_port_lists, instances
+from fpga_rtl_format_common.ports import named_port_tables
 
 
 RULE_ID = "O02"
@@ -15,11 +17,24 @@ COVERAGE = "partial"
 DIRECTION = re.compile(r"(input|output|inout|ref)\b")
 IDENTIFIER = re.compile(r"[A-Za-z_][\w$]*")
 PORT_NAME = re.compile(r"(?<![\w$])[A-Za-z_][\w$]*\s*$")
-NAMED = re.compile(r"\s*\.(?P<name>[A-Za-z_][\w$]*)\s*\((?P<expr>[\s\S]*)\)\s*")
+MODULE_TYPE = re.compile(r"[ \t]*(\w+)")
+EXTERNAL_MODULES = {"BUFG", "IDDR", "IDELAYCTRL", "IDELAYE2", "ODDR", "ODELAYE2",
+                    "xpm_cdc_single", "xpm_fifo_async", "xpm_fifo_axis"}
 
 
 def required_inputs(entries):
     """记录没有默认值的 ANSI 输入，支持同一声明中的连续名字。"""
+    return input_signature(entries) or []
+
+
+def input_signature(entries):
+    """返回完整签名中的必接输入，无法确认 ANSI 声明时返回 None。"""
+    if not entries:
+        return None
+    if len(entries) == 1 and not entries[0][0]:
+        return []
+    required = []
+    names = set()
     direction = None
     for declaration, _ in entries:
         left, default, _ = declaration.partition("=")
@@ -28,55 +43,75 @@ def required_inputs(entries):
             left = re.sub(r"\[[^\[\]]*\]", " ", left[explicit.end():]).strip()
             name = PORT_NAME.search(left)
             if name is None or any(char in left for char in "[]()\\\x60"):
-                direction = None
-                continue
+                return None
             name = name[0].strip()
-        elif IDENTIFIER.fullmatch(left.strip()):
+        elif direction and IDENTIFIER.fullmatch(left.strip()):
             name = left.strip()
         else:
-            direction = None
-            continue
+            return None
+        if name in names:
+            return None
+        names.add(name)
         if direction == "input" and not default:
-            yield name
+            required.append(name)
+    return sorted(required)
+
+
+def index_input_ports(sources):
+    """区分缺失或无法绑定的签名与没有必接输入的已确认签名。"""
+    index = {}
+    for source in sources:
+        for name, entries in ansi_port_lists(source):
+            index[name] = None if name in index else input_signature(entries)
+    return index
 
 
 def check(source):
     """只检查可绑定的命名连接及空连接表。"""
     index = source.input_instance_ports
     if index is None:
-        index = {}
-        for name, entries in ansi_port_lists(source):
-            index[name] = [] if name in index else sorted(required_inputs(entries))
-    literals = [region.start() for region in source.regions if region.lastgroup in {"string", "escaped"}]
+        index = index_input_ports((source,))
+    reported = set()
     for start, panels in instances(source):
-        item = re.match(r"[ \t]*(\w+)", source.code[start:])
+        item = MODULE_TYPE.match(source.code, start)
         module = item[1]
         required = index.get(module)
-        if not required:
+        if required == []:
             continue
-        opening, closing, _, fields = panels[-1]
-        if any(start <= region.start() < closing and region.lastgroup == "directive" for region in source.regions):
+        opening = panels[-1][0]
+        tables = named_port_tables(source, panels[-1])
+        if tables is None:
+            yield Finding(opening, opening + 1, f"{module} 的条件编译连接表需复核边界或宏展开。",
+                          "review", None)
             continue
-        given = {}
-        if not source.code[opening + 1:closing].strip() and not any(opening < pos < closing for pos in literals):
-            fields = []
-        for first, last in fields:
-            port = NAMED.fullmatch(source.code[first:last])
-            if not port or port["name"] in given:
-                break
-            a, b = (first + offset for offset in port.span("expr"))
-            given[port["name"]] = (first + port.start("name"),
-                                   bool(port["expr"].strip() or any(a <= pos < b for pos in literals)))
-        else:
-            fields = []
-        if fields:
+        if any(None in table or len({item.name for item in table}) != len(table) for table in tables):
             continue
-        for name in required:
-            if name not in given:
-                yield Finding(opening + 1, opening + 1, f"{module} 的必接输入 {name} 未出现在连接表中。")
-            elif not given[name][1]:
-                pos = given[name][0]
-                yield Finding(pos, pos + len(name), f"{module} 的必接输入 {name} 连接为空。")
+        if required is None:
+            if module not in reported:
+                reported.add(module)
+                if module not in index and module in EXTERNAL_MODULES:
+                    reason = f"{module} 是已识别的外部原语或宏，当前扫描未核验其输入签名。"
+                    status = "info"
+                elif (module not in index and not tables[0] and GUARD.match(source.code, start)
+                      and guarded_by_generate(source.code, start)):
+                    reason = f"{module} 符合空端口参数守卫外形，守卫由 R65 审查。"
+                    status = "info"
+                else:
+                    reason = f"无法绑定 {module} 的唯一 ANSI 端口签名，必接输入未核验。"
+                    status = "unresolved"
+                yield Finding(*item.span(1), reason, status, None)
+            continue
+        findings = set()
+        context = "的条件编译分支中，" if len(tables) > 1 else "的"
+        for table in tables:
+            given = {port.name: port for port in table}
+            for name in required:
+                if name not in given:
+                    findings.add(Finding(opening + 1, opening + 1, f"{module}{context}必接输入 {name} 未出现在连接表中。"))
+                elif not given[name].expression:
+                    pos = given[name].name_start
+                    findings.add(Finding(pos, pos + len(name), f"{module}{context}必接输入 {name} 连接为空。"))
+        yield from sorted(findings, key=lambda item: (item.start, item.reason))
 
 
 if __name__ == "__main__":

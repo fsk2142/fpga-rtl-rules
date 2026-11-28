@@ -3,26 +3,49 @@
 
 import re
 from fpga_rtl_format_common import run
-from fpga_rtl_format_common.layout import SUBTITLE, standalone_comments
+from fpga_rtl_format_common.layout import SUBTITLE, directives, standalone_comments, subtitle_shape
 
 
 RULE_ID = "V10b"
 TITLE = "悬空副标题"
 CATEGORY = "placement"
 COVERAGE = "partial"
+SCOPE_EXIT = re.compile(r"\s*end(?:module|package|interface|generate|function|task|case|property|sequence|class)?\b")
 
 
 def check(source):
     """读取共享源码视图并逐条报告。"""
-    for i, value, _ in standalone_comments(source):
-        if SUBTITLE.fullmatch(value):
-            j = i+1
-            while j < len(source.lines) and not source.code_lines[j].strip() and not re.match(r"\s*//(?:====|----)", source.lines[j]):
-                j+=1
-            if j == len(source.lines) or re.match(r"\s*(?://====|end(?:module|package)\b)", source.lines[j]):
-                yield source.line(i,"副标题没有可定位的后续代码。")
-            elif re.match(r"\s*//----",source.lines[j]):
-                yield source.uncertain("连续副标题可能属于分层功能组，需确认归属。",source.starts[i])
+    comments = {i: value for i, value, match in standalone_comments(source)
+                if match.start() >= source.header_limit}
+    titles = {i for i, value in comments.items() if SUBTITLE.fullmatch(value) or subtitle_shape(value)}
+    frames = {i for i, value in comments.items() if value.startswith("//====")}
+    directive_rows = {i for i, _, _ in directives(source)}
+    code = source.code_lines
+
+    def next_boundary(i):
+        while i < len(code) and i not in titles and i not in frames and not code[i].strip():
+            i += 1
+        return i
+
+    def has_code(i):
+        return i < len(code) and i not in titles and i not in frames and not SCOPE_EXIT.match(code[i])
+
+    section_openers = {next_boundary(i + 2) for i, _ in source.boxes
+                       if i - 1 in frames and i + 1 in frames}
+    for i in sorted(titles):
+        if not SUBTITLE.fullmatch(comments[i]):
+            continue
+        target = next_boundary(i + 1)
+        if target in titles:
+            child_target = next_boundary(target + 1)
+            explained = any(re.match(r"//[ \t]+\S", comments.get(row, ""))
+                            and comments[row].strip() != "// None." for row in range(i + 1, target))
+            if (i in section_openers and explained and has_code(child_target)
+                    and not any(row in directive_rows for row in range(i, child_target + 1))):
+                continue
+            yield source.uncertain("连续副标题可能属于分层功能组，需确认归属。", source.starts[i])
+        elif not has_code(target):
+            yield source.line(i, "副标题没有可定位的后续代码。")
 
 
 if __name__ == "__main__":

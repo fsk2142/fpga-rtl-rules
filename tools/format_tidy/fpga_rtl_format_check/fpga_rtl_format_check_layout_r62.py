@@ -36,23 +36,32 @@ PRAGMA = re.compile(
 #     //   [63:32] wrote_cnt   [31:0] sent_cnt
 #     //   src_meta_ready[slot] = (ipv4 state == TX_IDLE) && sel_valid
 #     //   in140 = status    {rdata_valid, idle, autoinc_on, rejected}
-# 这些行里的"英文"全是信号名，翻译它等于改代码。判定用语法符号而不是词数：
-# 出现赋值、拼接或位选，就说明它是示意图不是散文。
-SCHEMATIC = re.compile(r"[={}\[\]]")
+# 保留能辨认出位选、拼接或赋值的代码示意。普通括号并不足以豁免散文。
+SCHEMATIC = re.compile(
+    r"^[\w$]+(?:\[[^\]\r\n]+\])?[ \t]*=(?!=)|\b[\w$]+\[[^\]\s]+\]"
+    r"|\[\d+[ \t]*:[ \t]*\d+\]|\{[ \t]*[\w$]+[ \t]*,")
+WIRE = re.compile(r"\+[-=]{2,}|[-=]{2,}[+|^]|\|[-=]{2,}|\+[-=]>")
+ARROW = re.compile(r"<[-=]{2,}|[-=]{2,}>")
+SIGNAL = re.compile(r"\b\w+_\w+\b")
+VERTICAL = re.compile(r"(?:^|[ \t]{2,})[|^v](?=[ \t]|$)")
+LABEL = re.compile(r"[\w$*()/.\[\]:+-]+(?:[ \t]+[\w$*()/.\[\]:+-]+){0,2}")
+COLUMN = re.compile(r"\S(?:\S|[ \t]{1,2}(?=\S))*")
+
+
+def _content(text):
+    """剥掉注释标记，保留图形用的对齐空白。"""
+    text = text.lstrip()
+    if text.startswith("//"):
+        return text[2:].rstrip()
+    if text.startswith("/*"):
+        text = text[2:]
+    elif text.startswith("*") and not text.startswith("*/"):
+        text = text[1:]
+    return text.rstrip().removesuffix("*/").rstrip()
 
 
 def _body(text):
-    """剥掉注释标记，留下正文。"""
-    text = text.strip()
-    if text.startswith("//"):
-        text = text[2:]
-    elif text.startswith("/*"):
-        text = text[2:]
-        if text.endswith("*/"):
-            text = text[:-2]
-    elif text.startswith("*"):
-        text = text[1:]
-    return text.strip()
+    return _content(text).strip()
 
 
 FIELD = re.compile(r"^(?:File Name|Module Name|Created Date|Updated Date|Version|Author|Copyright|Open Source)\s*:")
@@ -69,6 +78,36 @@ def header_rows(source):
     return protected
 
 
+def diagram_rows(comments):
+    """从实际连线向相邻的对齐标签延伸，遇到空行或正文停止。"""
+    geometry = set()
+    for row, content in comments.items():
+        text = content.strip()
+        if WIRE.search(text) or (ARROW.search(text) and SIGNAL.search(text)):
+            geometry.add(row)
+
+    protected = set(geometry)
+    for anchor in sorted(geometry):
+        line = comments[anchor]
+        alignment = [len(line) - len(line.lstrip()), *(match.start() for match in re.finditer(r"\+", line))]
+        for step in (-1, 1):
+            row = anchor + step
+            while row in comments and row not in protected:
+                content = comments[row]
+                text = content.strip()
+                columns = list(COLUMN.finditer(content))
+                label = (columns[0].start() >= 2 and not text.endswith((".", "!", "?"))
+                         and all(LABEL.fullmatch(column[0])
+                                 and (SIGNAL.fullmatch(column[0])
+                                      or any(abs(column.start() - pos) <= 2 for pos in alignment))
+                                 for column in columns))
+                if not (label or VERTICAL.search(text)):
+                    break
+                protected.add(row)
+                row += step
+    return protected
+
+
 def check(source):
     """读取共享源码视图并逐条报告。"""
     # 十大功能框：三条一组的边线+标题，整组跳过
@@ -77,21 +116,23 @@ def check(source):
         box_lines.update((index - 1, index, index + 1))
 
     fields = header_rows(source)
+    comments = [(source.point(comment.start())["line"] - 1 + offset,
+                 comment.start(), _content(part))
+                for comment in source.comments
+                for offset, part in enumerate(re.split(r"\r\n|\r|\n", comment.group()))]
+    diagrams = diagram_rows({row: content for row, _, content in comments
+                            if content and row not in fields and row not in box_lines
+                            and not source.code_lines[row].strip()})
     reported = set()
-    for comment in source.comments:
-        line_index = source.point(comment.start())["line"] - 1
-        if line_index in reported:
+    for line_index, start, content in comments:
+        if line_index in reported or line_index in box_lines or line_index in diagrams:
             continue
-        if line_index in box_lines:
+        text = content.strip()
+        if line_index in fields or (start < source.header_limit and FIELD.match(text)):
             continue
-        if line_index in fields or (comment.start() < source.header_limit and FIELD.match(_body(comment.group()))):
-            continue
-        text = _body(comment.group())
         if not text or BANNER.match(text) or PLACEHOLDER.match(text) or PRAGMA.match(text):
             continue
-        if SCHEMATIC.search(text) and not CJK.search(text):
-            continue
-        if CJK.search(text):
+        if CJK.search(text) or SCHEMATIC.search(text):
             continue
         if len(WORD.findall(text)) < 2:
             continue

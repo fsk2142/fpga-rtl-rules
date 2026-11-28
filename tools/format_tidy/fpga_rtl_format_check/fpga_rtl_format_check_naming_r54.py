@@ -13,7 +13,7 @@ COVERAGE = "candidate"
 
 def check(source):
     """读取共享源码视图并逐条报告。"""
-    yield from pending(source,r"\b\w+_(?:W|DEPTH|MAX|LAST|BYTES|CYCLES)\b","名称单位和边界角色需结合声明及使用点确认。")
+    yield from pending(source,r"\b\w+_(?:W|DEPTH|MAX|LAST|BYTES|CYCLES)\b","名称单位和边界角色需结合声明及使用点确认。", advisory=True)
 
 
 if __name__ == "__main__":

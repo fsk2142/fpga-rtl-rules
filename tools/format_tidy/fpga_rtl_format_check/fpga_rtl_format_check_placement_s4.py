@@ -13,8 +13,9 @@ COVERAGE = "partial"
 
 def check(source):
     """读取共享源码视图并逐条报告。"""
-    yield from aliases(source,"V11b","V11d")
-    yield from group_check(source,r"typedef\b","类型声明组")
+    selected = getattr(source, "selected_rules", ())
+    yield from aliases(source, *(rule for rule in ("V11b", "V11d") if rule not in selected))
+    yield from group_check(source, r"typedef\b", "类型声明组")
 
 
 if __name__ == "__main__":

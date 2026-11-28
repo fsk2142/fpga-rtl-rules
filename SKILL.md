@@ -26,9 +26,9 @@ description: "用于 FSK 规范下 Verilog/SystemVerilog RTL 编写、修改与�
 | 排版、命名、注释或其他规则 | 在[主题导航](references/topics.md)按对象或规则 ID 定位，只读命中的主题 |
 | 位宽、握手、CDC 等功能疑点 | [正确性审查](references/rtl-review.md)；需要外部验证时读[验证交接](references/verification-handoff.md) |
 | 已确认 AMD 目标，涉及专用资源 | [AMD 资源与原语](references/amd-resources.md)，按实际器件和工具版本核对 |
-| 需要文件卫生复核 | [只读卫生检查](references/mechanical-checks.md)，更多规则复核见[format_tidy](references/format-tidy.md) |
+| 需要规则自检 | [核心检查和完整检查](references/format-tidy.md)，仅查文件卫生见[轻量检查](references/mechanical-checks.md) |
 | 范围、例外或检查报告有歧义 | [范围与结果约定](references/scope-and-results.md) |
 
-新建或修改 RTL 文件后，宿主有 Python 3 时默认运行 `python scripts/check_rtl_style.py --json <改动文件>`。脚本路径以技能目录为基准，只传入本次改动文件。交付前处理已确认的卫生违规。
+新建或修改 RTL 文件后，宿主有 Python 3.10 或更新版本时，按[工具说明](references/format-tidy.md)对本次改动文件运行只读 `core` 检查。交付前处理已确认的违规，并记录仍待确认的项目。
 
 交付时说明实际修改、适用规则和未确认项，分别描述编写状态与验证证据。此 skill 不安装工具、不启动服务，也不执行仿真、综合、实现或上板。

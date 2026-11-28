@@ -18,7 +18,7 @@ from fpga_rtl_format_common import candidates, changed_files, in_check_scope, mo
 from fpga_rtl_format_cleanup_common import Source, inspect, load_fixers, load_rules
 
 # 先统一文件编码和行尾，再处理列和注释。
-ORDER = ("R61", "R02", "V16", "R06", "R59", "R63", "V5", "V15", "V25")
+ORDER = ("R61", "R02", "V16", "R03", "R06", "R59", "R63", "V5", "V15", "V25")
 
 
 def confirmed(source, rules, level="serious"):
@@ -103,7 +103,7 @@ def run(argv=None):
     args = parser.parse_args(argv)
     fixers = load_fixers()
     rules = load_rules()
-    selected = set(args.rule or fixers)
+    selected = set(args.rule or [rid for rid, fixer in fixers.items() if not getattr(fixer, "EXPLICIT_ONLY", False)])
     if unknown := sorted(selected - fixers.keys() | selected - rules.keys()):
         parser.error("没有配对修改器的规则：" + "、".join(unknown))
     selected = [rid for rid in (*ORDER, *sorted(fixers.keys() - set(ORDER))) if rid in selected]

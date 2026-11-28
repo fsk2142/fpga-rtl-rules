@@ -4,6 +4,7 @@
 import re
 from fpga_rtl_format_common import Finding, run
 from fpga_rtl_format_common.layout import ansi_port_lists, instances, read_list
+from fpga_rtl_format_common.ports import named_port_tables
 
 
 RULE_ID = "V21"
@@ -11,7 +12,6 @@ TITLE = "端口连接表达式"
 CATEGORY = "construct"
 COVERAGE = "partial"
 
-NAMED_PORT = re.compile(r"\s*\.(\w+)\s*\(([\s\S]*)\)\s*")
 MODULE_TYPE = re.compile(r"[ \t]*(\w+)")
 IDENTIFIER = re.compile(r"[A-Za-z_][\w$]*")
 SIZED_CONSTANT = re.compile(r"[1-9][0-9_]*'[sS]?(?:[bB][01xXzZ?_]+|[oO][0-7xXzZ?_]+|[dD][0-9xXzZ?_]+|[hH][0-9a-fA-FxXzZ?_]+)")
@@ -147,31 +147,28 @@ def check(source):
     if parameterized_ports is None:
         parameterized_ports = index_parameterized_ports((source,))
     genvar_scopes = list(generate_indices(source))
-    strings = [region for region in source.regions if region.lastgroup == "string"]
     for start, panels in instances(source):
         module_type = MODULE_TYPE.match(source.code, start)[1]
-        _, _, _, items = panels[-1]
-        for first, last in items:
-            port = NAMED_PORT.fullmatch(source.code[first:last])
-            if not port:
+        tables = named_port_tables(source, panels[-1])
+        if tables is None:
+            opening = panels[-1][0]
+            yield Finding(opening, opening + 1, f"{module_type} 的条件编译连接表需复核边界或宏展开。",
+                          "review", None)
+            continue
+        ports = {port for table in tables for port in table if port is not None}
+        for port in sorted(ports, key=lambda item: (item.start, item.end, item.expression)):
+            expression = port.expression
+            start_expr, end_expr = port.start, port.end
+            qualified = f"{module_type}.{port.name}"
+            if expression == '"':
+                yield Finding(start_expr, end_expr, f"{qualified} 的字符串连接需核对模板。", "review", None)
                 continue
-            raw = port[2]
-            expression = raw.strip()
-            start_expr = first + port.start(2) + len(raw) - len(raw.lstrip())
-            if not expression:
-                for literal in strings:
-                    if first + port.start(2) <= literal.start() < first + port.end(2):
-                        yield Finding(*literal.span(), f"{module_type}.{port[1]} 的字符串连接需核对模板。",
-                                      "review", None)
-                        break
+            if expression in {"", "\\"} or IDENTIFIER.fullmatch(expression) or SIZED_CONSTANT.fullmatch(expression):
                 continue
-            if IDENTIFIER.fullmatch(expression) or SIZED_CONSTANT.fullmatch(expression):
-                continue
-            end_expr = start_expr + len(expression)
             bit = BIT_SELECT.fullmatch(expression)
             if bit and any(bit[1] == name and begin <= start < end for name, begin, end in genvar_scopes):
-                yield Finding(start_expr, end_expr, f"{module_type}.{port[1]} 的位选索引绑定到生成循环的 genvar。",
-                              "warning", "general")
+                yield Finding(start_expr, end_expr, f"{qualified} 的位选索引绑定到生成循环的 genvar。",
+                              "info", None)
                 continue
             # 复制的内层花括号须闭合于外层右花括号之前，排除普通拼接。
             repeat = re.match(r"\{\s*([^,{}]+?)\s*\{", expression)
@@ -180,18 +177,18 @@ def check(source):
                     and expression[inner+1:].strip() == "}"):
                 count = repeat[1].strip()
                 value = expression[repeat.end():inner].strip()
-                if port[1] in fixed_ports.get(module_type, ()):
-                    yield Finding(start_expr, end_expr, f"{module_type}.{port[1]} 已确认是固定位宽端口，复制表达式应以具名常量连接。")
-                elif (module_type, port[1]) in VENDOR_REPLICATION and (
+                if port.name in fixed_ports.get(module_type, ()):
+                    yield Finding(start_expr, end_expr, f"{qualified} 已确认是固定位宽端口，复制表达式应以具名常量连接。")
+                elif (module_type, port.name) in VENDOR_REPLICATION and (
                     IDENTIFIER.fullmatch(count) or re.fullmatch(r"[1-9][0-9_]*", count)
                 ) and SIZED_CONSTANT.fullmatch(value):
-                    yield Finding(start_expr, end_expr, f"{module_type}.{port[1]} 符合已登记的厂商常量复制模板。",
-                                  "warning", "general")
-                elif port[1] not in parameterized_ports.get(module_type, ()):
-                    yield Finding(start_expr, end_expr, f"{module_type}.{port[1]} 的端口宽度资料未确认，不能将复制连接判作合规。",
+                    yield Finding(start_expr, end_expr, f"{qualified} 符合已登记的厂商常量复制模板。",
+                                  "info", None)
+                elif port.name not in parameterized_ports.get(module_type, ()):
+                    yield Finding(start_expr, end_expr, f"{qualified} 的端口宽度资料未确认，不能将复制连接判作合规。",
                                   "unresolved", None)
             else:
-                yield Finding(start_expr, end_expr, f"{module_type}.{port[1]} 的连接表达式需核对适用范围。",
+                yield Finding(start_expr, end_expr, f"{qualified} 的连接表达式需核对适用范围。",
                               "review", None)
 
 

@@ -2,6 +2,7 @@
 """检查参数守卫的条件生成归属、同名定义和所属模块登记；不改动 RTL。"""
 
 import hashlib
+import json
 from pathlib import Path
 import re
 
@@ -16,7 +17,7 @@ COVERAGE = "partial"
 
 GUARD = re.compile(r"^[ \t]*(?P<name>\w+(?:_needs_|_supports_only_)\w+)"
                    r"[ \t]+(?P<inst>u_\w+)[ \t]*\([ \t]*\)[ \t]*;", re.M)
-MODULE = re.compile(r"\bmodule\s+(?:(?:automatic|static)\s+)?(\\[^\s]+|\w+)")
+MODULE = re.compile(r"(?<![\w$])module\s+(?:(?:automatic|static)\s+)?(\\\S+|[\w$]+)")
 BASE = str(Path(__file__).resolve().parents[2])
 
 
@@ -24,16 +25,41 @@ def base_dir(root=None):
     return Path(root or BASE or common.PROJECT_ROOT).resolve()
 
 
-def module_dirs(root=None):
+def module_dirs(root):
     """复用公共清单校验，不把无效条目静默当作空库。"""
-    return [str(folder.parent) for folder in common.module_roots(base_dir(root))]
+    return [folder.parent for folder in common.module_roots(root)]
 
 
-def context_files(modules):
-    files = set()
-    for module in map(Path, modules):
+def definition_paths(modules, dependency_paths):
+    files = set(dependency_paths)
+    for module in modules:
         files.update(p for p in (module / "rtl").rglob("*")
-                     if p.is_file() and p.suffix.lower() in {".v", ".sv", ".vh", ".svh"})
+                     if p.is_file() and p.suffix.lower() in common.EXTENSIONS)
+    return sorted(files)
+
+
+def registration_paths(root, modules):
+    if not modules:
+        return []
+    manifest = root / "format_tidy/design_modules.json"
+    configured = json.loads(manifest.read_text(encoding="utf-8-sig")).get("guard_documents", {})
+    if not isinstance(configured, dict):
+        raise ValueError("guard_documents 必须按清单模块路径组织")
+    files = set()
+    for name, paths in configured.items():
+        module = root / name
+        if Path(name).anchor or module not in modules or not isinstance(paths, list):
+            raise ValueError(f"guard_documents 的 {name!r} 必须是已登记模块下的 Markdown 路径列表")
+        for value in paths:
+            if not isinstance(value, str):
+                raise ValueError(f"guard_documents 的 {name!r} 包含非字符串路径")
+            relative = Path(value)
+            path = module / relative
+            if (relative.anchor or relative.suffix.lower() != ".md"
+                    or not path.resolve().is_relative_to(module.resolve())):
+                raise ValueError(f"guard_documents 的 {value!r} 必须指向 {name!r} 内的 Markdown 文件")
+            files.add(path)
+    for module in modules:
         files.update((module / "spec").glob("*.md"))
         coverage = module / "verif/coverage.md"
         if coverage.is_file():
@@ -41,18 +67,23 @@ def context_files(modules):
     return sorted(files)
 
 
-def cache_signature(root=None):
+def cache_signature(root=None, dependency_paths=()):
     """守卫定义、登记和清单变化也必须使缓存失效。"""
     try:
+        root = base_dir(root)
         modules = module_dirs(root)
-        paths = [base_dir(root) / "format_tidy/design_modules.json", *context_files(modules)]
+        paths = {root / "format_tidy/design_modules.json", *definition_paths(modules, dependency_paths)}
         records = []
-        for path in paths:
+        try:
+            paths.update(registration_paths(root, modules))
+        except (OSError, ValueError, TypeError) as error:
+            records.append(("guard_documents", str(error)))
+        for path in sorted(paths):
             try:
                 records.append((str(path), hashlib.sha256(path.read_bytes()).hexdigest()))
             except OSError as error:
                 records.append((str(path), str(error)))
-        return [modules, records]
+        return [[str(module) for module in modules], records]
     except (OSError, ValueError, TypeError, KeyError) as error:
         return ["unresolved", str(error)]
 
@@ -170,29 +201,37 @@ def check(source):
     guards = list(GUARD.finditer(source.code))
     if not guards:
         return
+    root = base_dir(source.project_root)
     try:
-        modules = [Path(p) for p in module_dirs(source.project_root)]
-        files = context_files(modules)
-        sources = [source]
-        documents = {}
-        errors = []
-        for path in files:
-            try:
-                raw = path.read_bytes()
-                if path.suffix.lower() == ".md":
-                    documents[path] = raw.decode("utf-8-sig")
-                else:
-                    item = Source(raw, path.suffix, path.name)
-                    if item.encoding_error is not None:
-                        raise ValueError("RTL 不能按 UTF-8 解码")
-                    sources.append(item)
-            except (OSError, UnicodeError, ValueError) as error:
-                errors.append(f"{path}: {error}")
-        owners = [module for module in modules if source.path is not None
-                  and source.path.is_relative_to(module / "rtl")]
+        modules = module_dirs(root)
+        files = definition_paths(modules, source.dependency_paths)
     except (OSError, ValueError, TypeError, KeyError) as error:
         yield source.uncertain(f"R65 工程上下文无法读取：{error}", guards[0].start())
         return
+
+    sources = [source]
+    errors = []
+    for path in files:
+        if path == source.path:
+            continue
+        try:
+            item = Source(path.read_bytes(), path.suffix, path.name)
+            if item.encoding_error is not None:
+                raise ValueError("RTL 不能按 UTF-8 解码")
+            sources.append(item)
+        except (OSError, ValueError) as error:
+            errors.append(f"{path}: {error}")
+
+    owners = [module for module in modules if source.path is not None
+              and source.path.is_relative_to(module / "rtl")]
+    documents = []
+    if len(owners) == 1:
+        try:
+            for path in registration_paths(root, modules):
+                if path.is_relative_to(owners[0]):
+                    documents.append(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, TypeError) as error:
+            errors.append(str(error))
 
     for guard in guards:
         name = guard["name"]
@@ -230,11 +269,10 @@ def check(source):
             yield Finding(*guard.span("name"), f"{name} 缺少有效清单或所属模块不唯一。", "unresolved", None)
             continue
         identifier = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
-        registered = any(identifier.search(text) and path.is_relative_to(owners[0])
-                         for path, text in documents.items())
+        registered = any(identifier.search(text) for text in documents)
         if not registered:
-            yield Finding(*guard.span("name"), f"{name} 没有在 spec/*.md 或 verif/coverage.md 里确认所属模块的登记；"
-                          "缺少清单或所属模块不唯一时同样保持待确认。", "review", None)
+            yield Finding(*guard.span("name"), f"{name} 没有在 spec/*.md、verif/coverage.md 或 guard_documents "
+                          "指定的所属模块文档里确认登记。", "review", None)
 
 
 if __name__ == "__main__":

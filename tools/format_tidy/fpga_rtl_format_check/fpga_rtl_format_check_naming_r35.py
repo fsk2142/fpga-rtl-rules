@@ -26,7 +26,7 @@ def check(source):
             base = source.starts[row]
             yield Finding(base + start, base + end, f"重试参数族统一使用 RETRY 词根，{name} 应写为 {preferred}。")
     yield from pending(source, r"\b\w+_(?:req|ack|valid|ready|tvalid|tready)\b",
-                       "需依据握手、绑定和同组用途确认家族成员。")
+                       "需依据握手、绑定和同组用途确认家族成员。", advisory=True)
 
 
 if __name__ == "__main__":

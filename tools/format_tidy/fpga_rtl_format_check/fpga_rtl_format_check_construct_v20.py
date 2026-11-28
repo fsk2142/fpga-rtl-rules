@@ -44,7 +44,7 @@ def check(source):
             if reason and initializer[1] != "wire":
                 yield Finding(start, start + 1,
                               f"允许保留声明初值。第 {marker_line} 行例外理由：{reason}",
-                              "warning", "general")
+                              "info", None)
                 in_group = True
             else:
                 reason = ""

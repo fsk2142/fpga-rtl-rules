@@ -15,6 +15,10 @@
 
 ## CDC 与时钟
 
+7 系列的 IDDR、ODDR、IDELAYE2、IDELAYCTRL、BUFG 和 IOBUF 按目标器件及 Vivado 版本查 UG953。确认专用 I/O 连接、参考时钟、复位与校准就绪约定，仿真使用版本匹配的原语库。[AMD UG953 7 系列库](https://docs.amd.com/r/en-US/ug953-vivado-7series-libraries/ODDR)
+
+声明初值可由 Vivado 综合为寄存器 INIT。行为 RTL 初值、原语模型中的 INIT 参数、综合网表属性和硬件上电电平分别核对。[AMD UG901 初值](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/Initial-Values)
+
 先区分独立电平、事件、相关数据字、计数/指针和数据流，确认速率与允许的丢失/重复。选择符合契约的已验证结构或 XPM；不是加一个宏或 ASYNC_REG 就完成 CDC 证明。
 
 XPM_CDC_ARRAY_SINGLE 的各位必须彼此独立；相关总线需要能保持一致性的握手、适用 Gray 方案或 FIFO，并核对它们各自的稳定时间、速率、复位和约束。同步级数根据可靠性与时序需求决定，不以固定两级或三级承诺 MTBF。[UG974 XPM_CDC_ARRAY_SINGLE](https://docs.amd.com/r/en-US/ug974-vivado-ultrascale-libraries/XPM_CDC_ARRAY_SINGLE)

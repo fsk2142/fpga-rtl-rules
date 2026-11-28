@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile
 from functools import lru_cache
 
@@ -21,6 +22,7 @@ from functools import lru_cache
 HOME = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = HOME.parent.parent
 EXTENSIONS = {".sv", ".svh", ".v", ".vh"}
+CORE_RULES = tuple("R01 R02 R03 R04 R05 R06 R22 R26 R32 R46 R61 R62 R63 V1 V2 V5 V15 V16 N1 N2 N3 N4 N5 N6".split())
 EXCLUDED = {".git", ".xil", ".tmp", "ip", "sim", "verif", "selftest", "tools", "sch",
             "logs", "reports", "archive", "_bak", "_baseline", "_scratch", "work", ".format-tidy",
             "vendor", "third_party", "third-party", "generated", "board", "boards",
@@ -57,6 +59,8 @@ class Source:
         self.parameterized_instance_ports = None
         self.input_instance_ports = None
         self.project_root = None
+        self.dependency_paths = ()
+        self.selected_rules = frozenset()
         self._inline_waivers = None
         self.suffix = suffix.lower()
         self.sv = self.suffix in {".sv", ".svh"}
@@ -208,7 +212,8 @@ def inspect(source, rule):
             entry["byte_range"] = [source.encoding_error, source.encoding_error + 1]
         items.append(entry)
     statuses = {item.status for item in findings}
-    status = next((state for state in ("warning", "unresolved", "review", "info", "not_applicable") if state in statuses), "pass")
+    status = next((state for state in ("warning", "unresolved", "review", "advisory", "info", "not_applicable")
+                   if state in statuses), "pass")
     result = {"rule_id": rule.RULE_ID, "title": rule.TITLE, "category": rule.CATEGORY, "coverage": rule.COVERAGE,
               "status": status, "findings": items}
     if waived:
@@ -358,8 +363,8 @@ def scan_root(paths, explicit_root):
     return PROJECT_ROOT if (PROJECT_ROOT / "format_tidy/design_modules.json").is_file() else Path.cwd()
 
 
-def in_check_scope(path, relative_path, library=(), *, project_root=PROJECT_ROOT):
-    if path.suffix.lower() not in EXTENSIONS or "_stub" in path.stem.lower():
+def in_check_scope(path, relative_path, library=(), *, project_root=PROJECT_ROOT, include_stub=False):
+    if path.suffix.lower() not in EXTENSIONS or (not include_stub and "_stub" in path.stem.lower()):
         return False
     if path.is_relative_to(project_root):
         parts = path.relative_to(project_root).parts
@@ -392,11 +397,15 @@ def run(argv=None, single=None):
     parser.add_argument("paths", nargs="*", type=Path, help="源码文件或目录")
     parser.add_argument("--root", type=Path, help="报告相对路径的基准，也是默认扫描位置")
     parser.add_argument("--rule", action="append", help="只运行所选规则，可重复指定")
+    parser.add_argument("--profile", choices=("core", "full"), help="选择核心格式/结构检查或完整检查")
+    parser.add_argument("--json", action="store_true", help="向标准输出写 JSON，仅显式指定 --output 时保存报告")
     parser.add_argument("--output", type=Path, help="指定报告文件，库内默认使用 logs，跨工程使用扫描根下的 .format-tidy")
     parser.add_argument("--waivers", type=Path, help="已确认的局部例外 JSON 文件")
     parser.add_argument("--cache", action="store_true", help="使用 logs 中的内容校验快照")
     parser.add_argument("--changed", action="store_true", help="只检查 Git 工作区中新增或修改的库内 RTL 文件")
     args = parser.parse_args(argv)
+    if args.profile and (single or args.rule):
+        parser.error("--profile 与显式规则选择不能同时使用。")
     if args.output and (args.output.suffix.lower() != ".json" or (args.waivers and args.output.resolve() == args.waivers.resolve())):
         parser.error("报告路径须为独立的 .json 文件。")
     try:
@@ -404,7 +413,14 @@ def run(argv=None, single=None):
     except ValueError:
         parser.error("多个盘符的源码没有共同相对路径基准，请指定 --root。")
     rules = load_rules()
-    ids = [single] if single else list(dict.fromkeys(x[:1].upper() + x[1:].lower() for x in args.rule)) if args.rule else list(rules)
+    profile = "selected" if single or args.rule else args.profile or "full"
+    if single:
+        ids = [single]
+    elif args.rule:
+        ids = list(dict.fromkeys(x[:1].upper() + x[1:].lower() for x in args.rule))
+    else:
+        ids = list(CORE_RULES if profile == "core" else rules)
+    active_ids = frozenset(ids)
     unknown = set(ids) - rules.keys()
     if unknown:
         parser.error(f"未知规则：{', '.join(sorted(unknown))}")
@@ -427,18 +443,28 @@ def run(argv=None, single=None):
     log_dir = HOME / "logs" if local_library else root / ".format-tidy"
     snapshot = log_dir / ".snapshot.json.gz"
     fixed_ports = input_ports = parameterized_ports = None
-    if {"V21", "O02"}.intersection(ids):
-        project_paths = candidates(library) if library and (args.paths or args.changed) else []
-        index_paths = sorted(p for p in set(paths + project_paths)
-                             if in_check_scope(p, report_path(p, root), library, project_root=project))
-        from .layout import index_instance_ports
-        port_sources = list(port_index_sources(index_paths))
-        fixed_ports, input_ports = index_instance_ports(port_sources)
-        from fpga_rtl_format_check_construct_v21 import index_parameterized_ports
-        parameterized_ports = index_parameterized_ports(port_sources)
+    dependency_paths = ()
+    if {"V21", "O02", "R65"} & active_ids:
+        dependency_roots = library or ([root] if args.root is not None else [])
+        project_paths = candidates(dependency_roots) if dependency_roots and (args.paths or args.changed) else []
+        index_candidates = set(paths)
+        index_candidates.update(p for p in project_paths if p.is_relative_to(project))
+        dependency_paths = tuple(sorted(p for p in index_candidates
+                                        if in_check_scope(p, report_path(p, root), library, project_root=project,
+                                                          include_stub="R65" in active_ids)))
+    if {"V21", "O02"} & active_ids:
+        port_sources = list(port_index_sources(p for p in dependency_paths if "_stub" not in p.stem.lower()))
+        if "V21" in active_ids:
+            from .layout import index_instance_ports
+            from fpga_rtl_format_check_construct_v21 import index_parameterized_ports
+            fixed_ports, _ = index_instance_ports(port_sources)
+            parameterized_ports = index_parameterized_ports(port_sources)
+        if "O02" in active_ids:
+            from fpga_rtl_format_check_other_o02 import index_input_ports
+            input_ports = index_input_ports(port_sources)
     signature, previous = load_snapshot(snapshot, root, ids, waivers, (fixed_ports, input_ports, parameterized_ports),
-                                        project=project) if args.cache else ("", {})
-    report = {"schema_version": 1, "rules": ids, "files": []}
+                                        project=project, dependency_paths=dependency_paths) if args.cache else ("", {})
+    report = {"schema_version": 1, "profile": profile, "rules": ids, "files": []}
     counts = Counter()
     for path in paths:
         record = {"path": report_path(path, root), "rules": []}
@@ -462,6 +488,8 @@ def run(argv=None, single=None):
                     record.update(status="skipped", reason="文件头必须具有唯一且完全匹配的 Author : FSK。")
                 else:
                     source.project_root = project
+                    source.selected_rules = active_ids
+                    source.dependency_paths = dependency_paths
                     source.fixed_instance_ports = fixed_ports
                     source.parameterized_instance_ports = parameterized_ports
                     source.input_instance_ports = input_ports
@@ -469,7 +497,7 @@ def run(argv=None, single=None):
                                   sha256=digest)
                     for id in ids:
                         siblings = getattr(rules[id], "ALIASES", ())
-                        if siblings and all(alias in ids for alias in siblings):
+                        if siblings and active_ids.issuperset(siblings):
                             record["rules"].append({"rule_id": id, "status": "not_applicable", "covered_by": list(siblings), "findings": []})
                             continue
                         result = inspect(source, rules[id])
@@ -485,12 +513,20 @@ def run(argv=None, single=None):
     if not counts["checked"] and not args.changed:
         counts["unresolved"] += 1
         report["reason"] = "没有找到符合作者及范围条件的 RTL 文件。"
-    for key in ("checked", "skipped", "serious", "general", "unresolved", "review", "info"):
+    for key in ("checked", "skipped", "serious", "general", "unresolved", "review", "advisory", "info"):
         counts.setdefault(key, 0)
     report["summary"] = dict(counts)
-    report["verdict"] = "incomplete" if counts["unresolved"] or counts["review"] else "needs_changes" if counts["serious"] else "pass"
-    output = args.output or log_dir / f"rtl_check_{datetime.now(timezone.utc):%Y%m%dT%H%M%S_%fZ}.json"
-    save_json(output, report)
+    if counts["serious"]:
+        report["verdict"] = "needs_changes"
+    elif counts["unresolved"] or counts["review"]:
+        report["verdict"] = "incomplete"
+    else:
+        report["verdict"] = "pass"
+    output = args.output
+    if not args.json and output is None:
+        output = log_dir / f"rtl_check_{datetime.now(timezone.utc):%Y%m%dT%H%M%S_%fZ}.json"
+    if output is not None:
+        save_json(output, report)
     if args.cache:
         eligible = {
             entry["path"]: entry for entry in report["files"]
@@ -498,8 +534,14 @@ def run(argv=None, single=None):
                 item["reason"].startswith("检查器异常") for rule in entry["rules"] for item in rule["findings"])
         }
         save_json(snapshot, {"signature": signature, "files": eligible}, compressed=True)
-    print(f"已检查 {counts['checked']}，跳过 {counts['skipped']}，严重 {counts['serious']}，一般 {counts['general']}，待确认 {counts['review'] + counts['unresolved']}。")
-    print(f"报告：{output}")
+    if args.json:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"已检查 {counts['checked']}，跳过 {counts['skipped']}，严重 {counts['serious']}，"
+              f"一般 {counts['general']}，待确认 {counts['review'] + counts['unresolved']}，提示 {counts['advisory']}。")
+        print(f"报告：{output}")
     return 2 if report["verdict"] == "incomplete" else 1 if counts["serious"] else 0
 
 
@@ -518,13 +560,13 @@ def save_json(output, data, compressed=False):
         temp.unlink(missing_ok=True)
 
 
-def load_snapshot(path, root, ids, waivers, fixed_ports=None, *, project=None):
+def load_snapshot(path, root, ids, waivers, fixed_ports=None, *, project=None, dependency_paths=()):
     """源码内容之外按检查器版本、选择范围和例外失效。"""
     identity = [str(root.resolve()), str(project), ids, sorted(waivers.items()), fixed_ports]
     if "P1" in ids:
         identity.append(protocol_port_prefixes(project))
     if "R65" in ids:
-        identity.append(load_rules()["R65"].cache_signature(project))
+        identity.append(load_rules()["R65"].cache_signature(project, dependency_paths=dependency_paths))
     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8"))
     for script in sorted([*HOME.glob("fpga_rtl_format_check_*.py"), *Path(__file__).parent.glob("*.py")]):
         digest.update(script.read_bytes())
