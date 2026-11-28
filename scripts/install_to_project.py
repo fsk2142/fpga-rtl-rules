@@ -1,12 +1,10 @@
-"""Install the FPGA Workbench skills and project instructions into a project."""
+"""Install the FPGA Workbench skills into a project."""
 
 import argparse
-import codecs
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import stat
 from tempfile import mkdtemp
@@ -21,10 +19,6 @@ SKILL_NAMES = (
     "fpga-verif-flow",
 )
 MANIFEST = ".fpga-workbench-install.sha256"
-BEGIN = b"<!-- BEGIN FSK-FPGA-WORKBENCH -->"
-END = b"<!-- END FSK-FPGA-WORKBENCH -->"
-MARKER = re.compile(rb"<!-+[ \t]*(?:BEGIN|END)[ \t]+FSK-FPGA-WORKBENCH\b", re.IGNORECASE)
-NEWLINE = re.compile(rb"(\r\n|\n|\r)")
 
 
 class RollbackError(OSError):
@@ -60,31 +54,6 @@ def read_file(path):
     if linked(info) or not stat.S_ISREG(info.st_mode):
         raise ValueError(f"Expected a regular file without a symlink: {path}")
     return path.read_bytes()
-
-
-def project_document(original, rules):
-    # Edit bytes so a BOM, mixed line endings, and other user content survive verbatim.
-    bom = codecs.BOM_UTF8 if original.startswith(codecs.BOM_UTF8) else b""
-    parts = NEWLINE.split(original[len(bom):])
-    text_lines = parts[::2]
-    markers = [index for index, line in enumerate(text_lines) if MARKER.search(line)]
-    if not markers:
-        newline = parts[1] if len(parts) > 1 else b"\n"
-        padding = b""
-        if text_lines[-1]:
-            padding = newline * 2
-        elif len(text_lines) > 1 and text_lines[-2]:
-            padding = newline
-        prefix, suffix = original + padding, newline
-    elif len(markers) == 2 and [text_lines[index] for index in markers] == [BEGIN, END]:
-        begin, end = markers
-        newline = parts[2 * begin + 1]
-        prefix = bom + b"".join(parts[:2 * begin])
-        suffix = b"".join(parts[2 * end + 1:])
-    else:
-        raise ValueError("AGENTS.md contains malformed or duplicate FSK-FPGA-WORKBENCH markers")
-    body = NEWLINE.sub(newline, rules.removeprefix(codecs.BOM_UTF8).rstrip(b"\r\n"))
-    return prefix + newline.join((BEGIN, body, END)) + suffix
 
 
 def source_cache(name):
@@ -209,37 +178,27 @@ def stage_skill(source, staged, digest, mode):
         (staged / MANIFEST).write_bytes(manifest_content(digest))
 
 
-def publish(stage, changes, destination, agents, original, updated, mode):
+def publish(stage, changes, destination, mode):
     for path, source, digest, _current in changes:
         stage_skill(source, stage / path.name, digest, mode)
-    staged_agents = stage / agents.name
-    if updated != original:
-        staged_agents.write_bytes(updated)
-        if original is not None:
-            shutil.copymode(agents, staged_agents, follow_symlinks=False)
 
     created = []
     moved = []
     try:
-        if changes:
-            for directory in (destination.parent, destination):
-                if not directory_exists(directory):
-                    directory.mkdir()
-                    created.append(directory)
-            for path, source, digest, current in changes:
-                if skill_state(path, source, digest) != current:
-                    raise ValueError(f"Skill changed during installation. Retry: {path}")
-                if current is not None:
-                    backup = stage / (path.name + ".previous")
-                    path.rename(backup)
-                    moved.append((backup, path))
-                staged = stage / path.name
-                staged.rename(path)
-                moved.append((path, staged))
-        if read_file(agents) != original:
-            raise ValueError("AGENTS.md changed during installation. Retry with the current file.")
-        if updated != original:
-            os.replace(staged_agents, agents)
+        for directory in (destination.parent, destination):
+            if not directory_exists(directory):
+                directory.mkdir()
+                created.append(directory)
+        for path, source, digest, current in changes:
+            if skill_state(path, source, digest) != current:
+                raise ValueError(f"Skill changed during installation. Retry: {path}")
+            if current is not None:
+                backup = stage / (path.name + ".previous")
+                path.rename(backup)
+                moved.append((backup, path))
+            staged = stage / path.name
+            staged.rename(path)
+            moved.append((path, staged))
     except BaseException:
         try:
             for src, destination_path in reversed(moved):
@@ -261,13 +220,6 @@ def install(target, host, mode):
     if not directory_exists(source_root) or project.is_relative_to(source_root):
         raise ValueError("--target must be outside the Workbench source skills directory")
 
-    rules_dir = WORKBENCH / "rules"
-    if not directory_exists(rules_dir) or (rules := read_file(rules_dir / "AGENTS.md")) is None:
-        raise ValueError("Workbench source is missing rules/AGENTS.md")
-    agents = project / "AGENTS.md"
-    original = read_file(agents)
-    updated = project_document(original or b"", rules)
-
     lock = project / ".fpga-workbench-install.lock"
     try:
         lock.mkdir()
@@ -276,11 +228,11 @@ def install(target, host, mode):
     try:
         destination = skill_directory(project, ".dsh" if host == "deepseek" else ".agents")
         changes = skill_changes(project, destination, source_root, host, mode)
-        if changes or updated != original:
+        if changes:
             stage = Path(mkdtemp(prefix=".fpga-workbench-install-", dir=project))
             cleanup = True
             try:
-                publish(stage, changes, destination, agents, original, updated, mode)
+                publish(stage, changes, destination, mode)
             except RollbackError:
                 cleanup = False
                 raise

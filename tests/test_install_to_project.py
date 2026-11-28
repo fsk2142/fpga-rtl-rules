@@ -16,8 +16,6 @@ SKILLS = {
     "fpga-handoff-release", "fpga-module-scaffold", "fpga-rtl-rules",
     "fpga-synth-audit", "fpga-verif-flow",
 }
-START = b"<!-- BEGIN FSK-FPGA-WORKBENCH -->"
-END = b"<!-- END FSK-FPGA-WORKBENCH -->"
 
 
 class ProjectInstallTest(unittest.TestCase):
@@ -34,9 +32,6 @@ class ProjectInstallTest(unittest.TestCase):
         self.script = self.source / "scripts" / SCRIPT.name
         self.script.parent.mkdir(parents=True)
         shutil.copyfile(SCRIPT, self.script)
-        self.rules = self.source / "rules/AGENTS.md"
-        self.rules.parent.mkdir()
-        self.rules.write_bytes(b"# Workbench rules\n\nUse trusted sources.\n")
         for name in (*SKILLS, "other-skill"):
             skill = self.source / "skills" / name
             skill.mkdir(parents=True)
@@ -61,6 +56,7 @@ class ProjectInstallTest(unittest.TestCase):
             b"<!-- Notes about FSK-FPGA-WORKBENCH -->\r\nExisting instructions."
         )
         self.agents.write_bytes(original_agents)
+        edited_at = self.agents.stat().st_mtime_ns
         unrelated = self.shared / "my-skill"
         unrelated.mkdir(parents=True)
         (unrelated / "SKILL.md").write_bytes(b"Local skill.\n")
@@ -72,31 +68,30 @@ class ProjectInstallTest(unittest.TestCase):
         cli = self.shared / "fpga-rtl-rules/scripts/fsk_wb.py"
         self.assertEqual(cli.read_bytes(), b"print('Workbench CLI')\n")
         self.assertFalse(cli.parent.parent.is_symlink())
-        merged_agents = self.agents.read_bytes()
-        self.assertTrue(merged_agents.startswith(original_agents + b"\r\n\r\n"))
-        self.assertIn(START + b"\r\n# Workbench rules\r\n", merged_agents)
-        self.assertEqual(merged_agents.count(END), 1)
-        edited_at = self.agents.stat().st_mtime_ns
+        self.assertEqual(self.agents.read_bytes(), original_agents)
         self.assert_installed(self.install())
-        self.assertEqual(self.agents.read_bytes(), merged_agents)
+        self.assertEqual(self.agents.read_bytes(), original_agents)
         self.assertEqual(self.agents.stat().st_mtime_ns, edited_at)
 
     def test_managed_upgrade_removes_only_unchanged_old_contents(self):
         obsolete = self.rtl / "scripts/obsolete.py"
         obsolete.write_bytes(b"old\n")
         self.assert_installed(self.install("codex"))
-        outside = b"\xef\xbb\xbf# Before\r\n\r\n"
-        after = b"\r\n\r\nNotes after.\nLast line."
-        self.agents.write_bytes(outside + START + b"\r\nold block\r\n" + END + after)
+        self.assertFalse(self.agents.exists())
+        original_agents = (
+            b"\xef\xbb\xbf# Before\r\n\r\n"
+            b"<!-- BEGIN FSK-FPGA-WORKBENCH -->\r\nold block\r\n"
+            b"<!-- END FSK-FPGA-WORKBENCH -->\r\n\r\nNotes after.\nLast line."
+        )
+        self.agents.write_bytes(original_agents)
         obsolete.unlink()
         (self.rtl / "scripts/fsk_wb.py").write_bytes(b"print('Updated CLI')\n")
-        self.rules.write_bytes(b"# Updated rules\n")
 
         self.assert_installed(self.install("codex"))
         installed_scripts = self.shared / "fpga-rtl-rules/scripts"
         self.assertFalse((installed_scripts / "obsolete.py").exists())
         self.assertEqual((installed_scripts / "fsk_wb.py").read_bytes(), b"print('Updated CLI')\n")
-        self.assertEqual(self.agents.read_bytes(), outside + START + b"\r\n# Updated rules\r\n" + END + after)
+        self.assertEqual(self.agents.read_bytes(), original_agents)
 
     def test_foreign_skill_is_not_overwritten(self):
         foreign = self.shared / "fpga-verif-flow/SKILL.md"
@@ -113,8 +108,6 @@ class ProjectInstallTest(unittest.TestCase):
         self.assert_installed(self.install())
         installed = self.shared / "fpga-verif-flow"
         original = (installed / "SKILL.md").read_bytes()
-        self.rules.write_bytes(b"# New rules\n")
-        old_agents = self.agents.read_bytes()
         for path in (installed / "SKILL.md", installed / "local-notes.md"):
             with self.subTest(local_file=path.name):
                 path.write_bytes(b"Local content.\n")
@@ -122,24 +115,33 @@ class ProjectInstallTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("fpga-verif-flow", result.stderr)
                 self.assertEqual(path.read_bytes(), b"Local content.\n")
-                self.assertEqual(self.agents.read_bytes(), old_agents)
+                self.assertFalse(self.agents.exists())
                 path.unlink()
                 (installed / "SKILL.md").write_bytes(original)
 
-    def test_failed_agents_publish_restores_previous_skills(self):
+    def test_failed_skill_publish_restores_previous_skills(self):
         self.assert_installed(self.install())
-        old_agents = self.agents.read_bytes()
-        installed = self.shared / "fpga-rtl-rules/SKILL.md"
-        old_skill = installed.read_bytes()
+        previous = self.source / "skills/fpga-module-scaffold/SKILL.md"
+        installed_scaffold = self.shared / "fpga-module-scaffold"
+        installed_rtl = self.shared / "fpga-rtl-rules"
+        originals = [path.joinpath("SKILL.md").read_bytes() for path in (installed_scaffold, installed_rtl)]
+        previous.write_bytes(b"# Updated scaffold\n")
         (self.rtl / "SKILL.md").write_bytes(b"# Updated RTL rules\n")
-        self.rules.write_bytes(b"# Updated project rules\n")
 
         installer = runpy.run_path(str(self.script))
-        with patch("os.replace", side_effect=PermissionError("AGENTS.md is locked")):
+        rename = Path.rename
+
+        def fail_rtl_publish(path, target):
+            if target == installed_rtl and path.name == installed_rtl.name:
+                raise PermissionError("The staged RTL skill cannot be moved")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", fail_rtl_publish):
             with self.assertRaises(PermissionError):
                 installer["install"](self.project, "all", "copy")
-        self.assertEqual(self.agents.read_bytes(), old_agents)
-        self.assertEqual(installed.read_bytes(), old_skill)
+        self.assertFalse(self.agents.exists())
+        self.assertEqual([path.joinpath("SKILL.md").read_bytes() for path in (installed_scaffold, installed_rtl)],
+                         originals)
         self.assertEqual(list(self.project.glob(".fpga-workbench-install*")), [])
         self.assert_installed(self.install())
 
@@ -147,38 +149,20 @@ class ProjectInstallTest(unittest.TestCase):
         self.assert_installed(self.install("deepseek"))
         self.assertFalse(self.shared.exists())
         shadow_file = self.deepseek / "fpga-rtl-rules/SKILL.md"
-        old_agents = self.agents.read_bytes()
         old_skill = shadow_file.read_bytes()
         (self.rtl / "SKILL.md").write_bytes(b"# Updated RTL rules\n")
-        self.rules.write_bytes(b"# Updated project rules\n")
 
         result = self.install()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".dsh", result.stderr)
         self.assertIn("fpga-rtl-rules", result.stderr)
         self.assertFalse(self.shared.exists())
-        self.assertEqual(self.agents.read_bytes(), old_agents)
+        self.assertFalse(self.agents.exists())
         self.assertEqual(shadow_file.read_bytes(), old_skill)
         self.assert_installed(self.install("deepseek"))
         self.assert_installed(self.install())
         self.assertEqual(shadow_file.read_bytes(), b"# Updated RTL rules\n")
         self.assertEqual((self.shared / "fpga-rtl-rules/SKILL.md").read_bytes(), shadow_file.read_bytes())
-
-    def test_malformed_document_markers_block_every_write(self):
-        for data in (
-            START + b"\nMissing close.\n",
-            END + b"\n" + START,
-            START + b"\n" + END + b"\n" + START + b"\n" + END,
-            b"inline " + START + b"\n" + END,
-            b"<!-- BEGIN FSK-FPGA-WORKBENCH-->\n<!-- END FSK-FPGA-WORKBENCH-->\n",
-        ):
-            with self.subTest(data=data):
-                self.agents.write_bytes(data)
-                result = self.install()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("AGENTS.md", result.stderr)
-                self.assertEqual(self.agents.read_bytes(), data)
-                self.assertFalse(self.shared.exists())
 
     def test_missing_target_is_not_created(self):
         target = self.root / "missing project"

@@ -39,7 +39,7 @@ Antigravity 在 `write_to_file`、`replace_file_content` 或 `multi_replace_file
 python -B scripts/install_to_project.py --target "C:\Work\demo" --host all
 ```
 
-`--host codex` 和 `--host all` 安装到工程的 `.agents/skills/`，`--host deepseek` 使用 `.dsh/skills/`。安装器同步五个技能和工程根 `AGENTS.md` 的 Workbench 标记区。默认复制文件，开发时可用 `--mode symlink`。如有同名旧版或自定义修改，安装器会显示冲突路径。仅需 RTL 指导时也可单独复制 `fpga-rtl-rules/`。自定义宿主配置需启用文件系统技能发现和工程说明加载。DeepSeek 已启用原生插件的工程可以跳过重复复制技能。[Codex 技能装载](https://learn.chatgpt.com/docs/build-skills) · [DeepSeek 技能发现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md)
+`--host codex` 和 `--host all` 将五个技能安装到工程的 `.agents/skills/`，`--host deepseek` 使用 `.dsh/skills/`。默认复制文件，开发时可用 `--mode symlink`。如有同名旧版或自定义修改，安装器会显示冲突路径。仅需 RTL 指导时也可单独复制 `fpga-rtl-rules/`。自定义宿主配置需启用文件系统技能发现。DeepSeek 已启用原生插件的工程可以跳过重复复制技能。[Codex 技能装载](https://learn.chatgpt.com/docs/build-skills) · [DeepSeek 技能发现](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.md)
 
 在这些宿主中，交付时按 [RTL Skill](skills/fpga-rtl-rules/SKILL.md) 的命令行步骤运行同一 `core` 检查。Antigravity 自动钩子属于该宿主的生命周期集成。
 
